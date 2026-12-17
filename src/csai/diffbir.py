@@ -105,7 +105,12 @@ class DiffBirClient:
                 )
             health = _health(timeout=2.0)
             if health is not None:
-                if health["state"] == "ready":
+                if health["state"] in ("ready", "unloaded"):
+                    # "unloaded" means an existing worker that released its
+                    # VRAM after idling: it is still servable, the /enhance
+                    # request below triggers the reload (REQUEST_TIMEOUT_S
+                    # covers the load). Waiting for "ready" here would hang
+                    # forever, since nothing loads it but a request.
                     return
                 if health["state"] == "error":
                     raise DiffBirUnavailable(

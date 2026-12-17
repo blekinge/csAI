@@ -173,30 +173,29 @@ warm, VRAM peak ~15.2 of 16.3 GiB with everything resident.
 
 ### GPU acceleration
 
-Install the optional extra and the server will prefer `CUDAExecutionProvider`
-whenever ONNX Runtime can create a session on it (falling back to CPU when the
-GPU is busy or unavailable):
-
 ```bash
 uv sync --extra gpu
+uv run csai
 ```
 
-The GPU build of ONNX Runtime 1.32 expects the CUDA 13 runtime libraries
-(`libcudart`, `libcublas`, `libcublasLt`, `libcurand`) and cuDNN 9 to be
-findable. They are not always installed system-wide; on a machine that has
-them elsewhere (for example bundled with another CUDA 13 application), put
-those directories on the library path before starting the server:
+That pulls `onnxruntime-gpu` plus the CUDA 13 runtime and cuDNN 9 the GPU
+build of ONNX Runtime (1.32 generation) links against — `nvidia-cuda-runtime`,
+`nvidia-cublas`, `nvidia-curand` and `nvidia-cudnn-cu13`, all ordinary PyPI
+wheels. Their `.so` files land under `site-packages/nvidia/…/lib`, which the
+dynamic loader never searches, so `src/csai/cuda_libs.py` preloads them into
+the process (`RTLD_GLOBAL`) before ONNX Runtime is imported: every SONAME is
+already in the global namespace when the CUDA provider is dlopened. No
+`LD_LIBRARY_PATH`, no system CUDA toolkit, no borrowing another application's
+libraries, nothing to copy. The wheels occupy ~1.6 GB inside the venv; a
+plain `uv sync` (without the extra) removes them again. The server then
+prefers `CUDAExecutionProvider`
+whenever ONNX Runtime can create a session on it (falling back to CPU when
+the GPU is busy or unavailable), exactly as before.
 
-```bash
-export LD_LIBRARY_PATH="$HOME/.local/share/strata/components/engine/0.1.83-linux-x86_64-cuda-cuda13:$HOME/.local/share/csai/cuda-libs"
-uv run --extra gpu csai
-```
-
-The first directory is the CUDA 13 runtime bundled with the local model
-server's engine (`libcudart`, `libcublas`, `libcublasLt`; the version in the
-name tracks the engine, so glob `*-cuda-cuda13` if it moves). The second is
-a local stash holding cuDNN 9 and `libcurand`. Verified working: with both
-on the path, ONNX Runtime reports `CUDAExecutionProvider` as active.
+A system-wide CUDA 13 install still works: if the wheels are absent, put the
+directories holding `libcudart`, `libcublas`, `libcublasLt`, `libcurand` and
+cuDNN 9 on `LD_LIBRARY_PATH` before starting the server and the loader finds
+them on its own.
 
 ## Model and license
 
@@ -256,6 +255,7 @@ src/csai/server.py          FastAPI server, ONNX pre-pass, pipeline
 src/csai/diffbir.py         Client/lifecycle for the external DiffBIR worker
 src/csai/diffbir_worker.py  Persistent DiffBIR worker (runs under its venv)
 src/csai/scene_hint.py      CLIP zero-shot scene-hint tagger (in-project ONNX)
+src/csai/cuda_libs.py       CUDA-runtime preload (GPU extra needs no LD_LIBRARY_PATH)
 static/                     Browser interface (index.html, roundtrip.html)
 scripts/download_model.py   Model downloader with checksum verification
 scripts/setup_diffbir.py    One-command provisioner for the external DiffBIR install
@@ -274,7 +274,7 @@ tests/                      Pytest suite (hermetic; no model files or worker nee
 - `main` is ahead of `origin/main`
   (`git@github.com:blekinge/csAI.git`) and has **never been pushed** — push
   only when explicitly asked.
-- **37 tests pass** in ~2 s: `uv run --extra gpu pytest tests/ -q`. The suite
+- **39 tests pass** in ~2 s: `uv run --extra gpu pytest tests/ -q`. The suite
   is hermetic: `tests/test_server.py` covers the API, `generative_params`
   and the scene-hint wiring (worker stubbed); `tests/test_diffbir.py` covers
   the worker client lifecycle, the idle-unload regression and the recovery
@@ -283,6 +283,12 @@ tests/                      Pytest suite (hermetic; no model files or worker nee
 
 ### The generative arc, newest first
 
+- **Self-contained GPU install**: the `gpu` extra pulls the CUDA 13 runtime
+  and cuDNN 9 from PyPI (`nvidia-cuda-runtime`, `nvidia-cublas`,
+  `nvidia-curand`, `nvidia-cudnn-cu13`) and `src/csai/cuda_libs.py`
+  preloads them into the process before ONNX Runtime is imported, so a
+  clean install runs with plain `uv run --extra gpu csai` — no
+  `LD_LIBRARY_PATH`, no borrowing another application's CUDA libraries.
 - **Generative-only refactor**:
   - Development leftovers removed: `benchmark.py`, `diffbir_fixtures.py`,
     `diffbir_run.py`, `diffbir_stage1.py`, `find_text_images.py` (and the
@@ -326,9 +332,12 @@ tests/                      Pytest suite (hermetic; no model files or worker nee
 2. **csai server** (:8300):
 
    ```bash
-   export LD_LIBRARY_PATH="$HOME/.local/share/strata/components/engine/0.1.83-linux-x86_64-cuda-cuda13:$HOME/.local/share/csai/cuda-libs"
    uv run --extra gpu csai
    ```
+
+   The `gpu` extra is self-contained — CUDA 13 runtime and cuDNN 9 come from
+   PyPI and are preloaded in-process (`src/csai/cuda_libs.py`), so there is
+   no `LD_LIBRARY_PATH` to set any more.
 
 3. **DiffBIR worker** (:8299) is spawned automatically on the first
    enhancement request and idle-unloads after `CSAI_DIFFBIR_IDLE_UNLOAD`

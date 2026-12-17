@@ -16,6 +16,13 @@ import urllib.parse
 from pathlib import Path
 from typing import Annotated
 
+from . import cuda_libs
+
+# Preload before onnxruntime is imported: the CUDA provider's dependencies
+# are resolved when its library is dlopened, and preloading puts the SONAMEs
+# in the global namespace so no library path is ever searched (cuda_libs).
+cuda_libs.preload()
+
 import numpy as np
 import onnxruntime as ort
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile

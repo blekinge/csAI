@@ -17,6 +17,13 @@ dependencies = [
 [project.optional-dependencies]
 gpu = [
     "onnxruntime-gpu>=1.18.0",
+    # CUDA 13 runtime + cuDNN 9 that the onnxruntime-gpu 1.32 generation
+    # links against; installed as plain wheels and preloaded in-process by
+    # csai.cuda_libs (see README "GPU acceleration").
+    "nvidia-cuda-runtime~=13.0",
+    "nvidia-cublas~=13.0",
+    "nvidia-curand~=10.0",
+    "nvidia-cudnn-cu13~=9.0",
 ]
 
 [project.scripts]

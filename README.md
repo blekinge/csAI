@@ -44,6 +44,10 @@ Install the Python dependencies:
 uv sync
 ```
 
+On a machine with an NVIDIA GPU you want the `gpu` extra instead —
+`uv sync --extra gpu` — and `--extra gpu` on the server run below; the
+[GPU acceleration](#gpu-acceleration) section lists the full sequence.
+
 Download and verify the in-project models (checksum-verified, stored under
 `models/`, not committed):
 
@@ -178,10 +182,22 @@ warm, VRAM peak ~15.2 of 16.3 GiB with everything resident.
 
 ### GPU acceleration
 
+The [Setup](#setup) steps with `--extra gpu` on the dependency sync and the
+server run:
+
 ```bash
 uv sync --extra gpu
-uv run csai
+uv run python scripts/download_model.py
+uv run python scripts/setup_diffbir.py
+uv run --extra gpu csai
 ```
+
+Pass `--extra gpu` to `uv run` as well, not only to `uv sync`: `uv sync` is
+exact, so a later plain `uv sync` (after a pull, say) uninstalls the nvidia
+wheels, while `uv run --extra gpu …` reinstalls them on demand — every
+command above is self-healing whatever state the venv is in. The two script
+steps don't need the extra themselves; a plain `uv run` leaves an installed
+extra in place.
 
 That pulls `onnxruntime-gpu` plus the CUDA 13 runtime and cuDNN 9 the GPU
 build of ONNX Runtime (1.32 generation) links against — `nvidia-cuda-runtime`,
@@ -191,9 +207,8 @@ dynamic loader never searches, so `src/csai/cuda_libs.py` preloads them into
 the process (`RTLD_GLOBAL`) before ONNX Runtime is imported: every SONAME is
 already in the global namespace when the CUDA provider is dlopened. No
 `LD_LIBRARY_PATH`, no system CUDA toolkit, no borrowing another application's
-libraries, nothing to copy. The wheels occupy ~1.6 GB inside the venv; a
-plain `uv sync` (without the extra) removes them again. The server then
-prefers `CUDAExecutionProvider`
+libraries, nothing to copy. The wheels occupy ~1.6 GB inside the venv.
+The server then prefers `CUDAExecutionProvider`
 whenever ONNX Runtime can create a session on it (falling back to CPU when
 the GPU is busy or unavailable), exactly as before.
 

@@ -335,18 +335,29 @@ models/                     Downloaded model files (ignored by git)
 
 ### Repo & tests
 
-- Working tree clean. `main` is ahead of `origin/main`
+- `main` is ahead of `origin/main`
   (`git@github.com:blekinge/csAI.git`) and has **never been pushed** — push
-  only when explicitly asked. 17 commits ahead at the time of this handoff.
-- **38 tests pass** in ~2.5 s: `uv run --extra gpu --extra ocr pytest tests/ -q`.
+  only when explicitly asked.
+- **43 tests pass** in ~2.5 s: `uv run --extra gpu --extra ocr pytest tests/ -q`.
   `tests/test_server.py` covers the API, `generative_params` and the
   scene-hint wiring; `tests/test_diffbir.py` covers the worker client
-  lifecycle, including the idle-unload regression; `tests/test_scene_hint.py`
-  covers the VLM client (canned responses, no server needed).
+  lifecycle, the idle-unload regression and the recovery paths;
+  `tests/test_scene_hint.py` covers the VLM client (canned responses, no
+  server needed).
 
 ### The generative arc, newest first
 
-- (uncommitted) **`scripts/setup_diffbir.py`**: one-command provisioner for
+- **Worker recovery and actionable 503s**: an orphaned worker
+  stuck in `error` (left over from an earlier server run) is no longer a
+  dead end — the client sends the request anyway and the worker retries the
+  load on demand, so a transient failure (VRAM contention at spawn time)
+  self-heals and a persistent one surfaces as the worker's own error
+  instead of "kill the stale process by hand". The 503 for a missing setup
+  now names what is missing (repo / venv / weights) and prints the fix:
+  `uv run python scripts/setup_diffbir.py`. `available()` gained the weights
+  check, so a `--no-weights` install reports the clean 503 instead of a
+  torch load failure deep in the worker. Five new tests.
+- `03ce505` **`scripts/setup_diffbir.py`**: one-command provisioner for
   the external DiffBIR install — pinned clone (5c2d6c1), uv venv (3.12),
   slim torch stack (2.11.0+cu128), both patches, checksum-verified weights.
   Idempotent; `--diffbir-dir` / `--no-weights` supported. Validated both
@@ -354,7 +365,7 @@ models/                     Downloaded model files (ignored by git)
   caught a missing `pandas`: `diffbir/inference/__init__.py` imports every
   loop eagerly). Weight download path exercised end-to-end on the 86 MB
   cleaner; URLs come from the repo's own `pretrained_models.py`.
-- (uncommitted) **Auto scene hints**: `src/csai/scene_hint.py` asks the
+- `03ce505` **Auto scene hints**: `src/csai/scene_hint.py` asks the
   local VLM (basalt :8181, OpenAI-compatible) for a ≤15-word description
   when the Scene hint box is empty. The UI pre-fills the box on mode
   switch / file drop; the server falls back at enhance time and reports the
@@ -394,7 +405,10 @@ models/                     Downloaded model files (ignored by git)
    request and idle-unloads after `CSAI_DIFFBIR_IDLE_UNLOAD` seconds (default
    180). Clone/venv/weights live in `~/.local/share/csai/diffbir` (override
    with `CSAI_DIFFBIR`); on a fresh machine `uv run python
-   scripts/setup_diffbir.py` provisions them in one run.
+   scripts/setup_diffbir.py` provisions them in one run. An incomplete setup
+   makes generative mode answer 503, naming what is missing and quoting that
+   command; a worker left in an error state by an earlier server run is
+   retried automatically instead of needing a manual kill.
 
 VRAM peaks ~15.2 of 16.3 GiB with both resident. Measured end-to-end: ~49 s
 cold (model load included), ~21–42 s warm.

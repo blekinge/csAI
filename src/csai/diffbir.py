@@ -24,6 +24,15 @@ from PIL import Image
 WORKER_SCRIPT = Path(__file__).resolve().parent / "diffbir_worker.py"
 LOAD_TIMEOUT_S = 300.0
 REQUEST_TIMEOUT_S = 900.0
+SETUP_COMMAND = "uv run python scripts/setup_diffbir.py"
+
+# The weight files the BID v2.1 path loads; scripts/setup_diffbir.py is the
+# source of truth for where they come from and how they are verified.
+REQUIRED_WEIGHTS = (
+    "DiffBIR_v2.1.pt",
+    "realesrgan_s4_swinir_100k.pth",
+    "sd2.1-base-zsnr-laionaes5.ckpt",
+)
 
 
 class DiffBirUnavailable(RuntimeError):
@@ -41,7 +50,26 @@ def worker_port() -> int:
 
 def available() -> bool:
     repo = diffbir_dir()
-    return (repo / "diffbir").is_dir() and (repo / ".venv/bin/python").exists()
+    if not (repo / "diffbir").is_dir() or not (repo / ".venv/bin/python").exists():
+        return False
+    return all((repo / "weights" / name).exists() for name in REQUIRED_WEIGHTS)
+
+
+def _setup_error() -> DiffBirUnavailable:
+    """A 503 worth acting on: name what is missing and the command that fixes it."""
+    repo = diffbir_dir()
+    missing = []
+    if not (repo / "diffbir").is_dir():
+        missing.append("the DiffBIR repo")
+    if not (repo / ".venv/bin/python").exists():
+        missing.append("the DiffBIR venv")
+    if not all((repo / "weights" / name).exists() for name in REQUIRED_WEIGHTS):
+        missing.append("the model weights")
+    what = ", ".join(missing) if missing else "the DiffBIR install"
+    return DiffBirUnavailable(
+        f"generative mode needs DiffBIR at {repo}, but {what} is missing. "
+        f"Set it up with: {SETUP_COMMAND}"
+    )
 
 
 def _health(timeout: float = 1.0) -> dict[str, str] | None:
@@ -66,25 +94,35 @@ class DiffBirClient:
             return "idle"
         return health["state"]
 
-    def _ensure_worker(self) -> None:
+    def _ensure_worker(self) -> bool:
+        """Make sure a worker can serve the next request.
+
+        Returns True when an already-running worker sits in the error state
+        and the caller should skip _wait_ready: nothing is loading, and the
+        worker retries the load when the request itself arrives.
+        """
         health = _health()
         if health is not None:
             if health["state"] != "error":
-                return  # a worker from an earlier server run is already up
-            # A previous load failed. Restart our own worker so a fixed
-            # setup can recover; an orphaned one needs a manual kill.
-            if self._proc is not None:
+                return False  # a worker from an earlier server run is already up
+            if self._proc is not None and self._proc.poll() is None:
+                # Our own worker failed to load. Restart it so a fixed
+                # setup (or VRAM freed since the spawn) gets a fresh process.
                 self._proc.terminate()
                 self._proc.wait(timeout=5)
                 self._proc = None
-            else:
-                raise DiffBirUnavailable(
-                    f"the DiffBIR worker is in an error state: "
-                    f"{health.get('error', 'unknown error')}; kill the stale "
-                    "worker process and try again"
-                )
+            elif self._proc is None:
+                # An orphaned worker (from an earlier server run) stuck in
+                # error. Do not spawn a second one — the port is taken —
+                # and do not treat it as fatal either: the worker retries
+                # the load when the request arrives, so a transient
+                # failure (VRAM contention at spawn time) recovers on its
+                # own and a persistent one surfaces as the worker's own
+                # error instead of a "kill it by hand" dead end.
+                return True
+            # else: our worker already exited on its own; respawn below.
         if self._proc is not None and self._proc.poll() is None:
-            return
+            return False
         repo = diffbir_dir()
         python = repo / ".venv/bin/python"
         self._proc = subprocess.Popen(
@@ -94,6 +132,7 @@ class DiffBirClient:
             ],
             cwd=repo,
         )
+        return False
 
     def _wait_ready(self) -> None:
         deadline = time.monotonic() + LOAD_TIMEOUT_S
@@ -132,12 +171,9 @@ class DiffBirClient:
         pos_prompt: str | None = None,
     ) -> Image.Image:
         if not available():
-            raise DiffBirUnavailable(
-                "DiffBIR is not set up: no repo/venv at "
-                f"{diffbir_dir()} (see the README postscript)"
-            )
-        self._ensure_worker()
-        self._wait_ready()
+            raise _setup_error()
+        if not self._ensure_worker():
+            self._wait_ready()
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
         payload = json.dumps(

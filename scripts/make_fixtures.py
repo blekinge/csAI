@@ -6,9 +6,11 @@ Two fixture sources live under tests/fixtures/ (both gitignored):
   with a small downscaled copy. Reviewed by a human before anything is
   committed.
 * ``online/`` — text-rich test images downloaded from Wikimedia Commons
-  (license plates, signs). Downloads are cached: an existing ``original.jpg``
-  is never re-fetched, and every source's title/URL/license/artist is recorded
-  in ``online/sources.json`` for attribution.
+  (license plates, signs, traffic-camera footage). Downloads are cached: an
+  existing ``original.jpg`` is never re-fetched, and every source's
+  title/URL/license/artist is recorded in ``online/sources.json`` for
+  attribution. Video sources are fetched in full, and a middle frame is
+  extracted with ffmpeg as the reference image.
 
 Each fixture directory contains ``original.jpg`` (full resolution) and
 ``small.jpg`` (long edge downscaled, JPEG-compressed) so the benchmark can
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -85,10 +88,32 @@ ONLINE_SOURCES = [
         "Street sign, Monmouth Street, Covent Garden 01.jpg",
         "London street sign photographed in a scene",
     ),
+    # Traffic camera *views* — frames captured by enforcement/monitoring
+    # cameras (the CSI material), not photos of camera devices.
+    (
+        "footage-ardot-tornado",
+        "Trumann, Arkansa EF3 tornado on ARDOT highway camera.png",
+        "Live highway camera view (tornado screenshot)",
+    ),
+    (
+        "footage-ama-tornado",
+        "Traffic camera still of an EF2 tornado near Rocky Mountain House on July 18, 2026.png",
+        "Traffic camera still (AMA, Alberta)",
+    ),
+    (
+        "footage-manhole-theft",
+        "Traffic cameras capture the entire process of manhole cover theft.webm",
+        "Street CCTV frame: manhole cover theft (frame extracted with ffmpeg)",
+    ),
 ]
 
 SMALL_LONG_EDGE = 160
 SMALL_JPEG_QUALITY = 75
+# Download Commons thumbnails instead of full originals: plenty for a
+# benchmark reference and far more polite to Wikimedia's rate limits.
+# Wikimedia rejects non-standard thumbnail widths (w.wiki/GHai); the
+# standard steps are 20, 40, 60, 120, 250, 330, 500, 960, 1280, 1920, 3840.
+THUMB_WIDTH = 1280
 
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "csAI-fixtures/0.1 (local benchmark fixtures, inbound downloads only)"
@@ -109,7 +134,7 @@ def fetch(url: str, timeout: int = 60, retries: int = 4) -> bytes:
                 return response.read()
         except urllib.error.HTTPError as exc:
             if exc.code in (429, 503) and attempt < retries - 1:
-                wait = 5 * (attempt + 1)
+                wait = 60 * (attempt + 1)
                 print(f"    HTTP {exc.code}, retrying in {wait}s…")
                 time.sleep(wait)
                 continue
@@ -118,13 +143,18 @@ def fetch(url: str, timeout: int = 60, retries: int = 4) -> bytes:
 
 
 def resolve_commons_file(title: str) -> dict:
-    """Return imageinfo (url, license, artist) for a Commons file title."""
+    """Return download info (url, mime, license, artist) for a Commons file.
+
+    Images prefer a 2048px-wide thumbnail URL over the full original; videos
+    are returned as the full original file.
+    """
     params = urllib.parse.urlencode(
         {
             "action": "query",
             "titles": f"File:{title}",
             "prop": "imageinfo",
-            "iiprop": "url|size|extmetadata",
+            "iiprop": "url|size|mime|extmetadata",
+            "iiurlwidth": THUMB_WIDTH,
             "format": "json",
         }
     )
@@ -135,12 +165,24 @@ def resolve_commons_file(title: str) -> dict:
     if not info:
         raise SystemExit(f"Commons has no such file: File:{title}")
     meta = info.get("extmetadata", {})
+    mime = info.get("mime", "")
+    # Video thumbnails on Commons are just poster frames; videos must be
+    # fetched in full so a frame can be extracted locally with ffmpeg.
+    if mime.startswith("image/") and info.get("thumburl"):
+        url = info["thumburl"]
+        width = info.get("thumbwidth") or info.get("width")
+        height = info.get("thumbheight") or info.get("height")
+    else:
+        url = info["url"]
+        width = info.get("width")
+        height = info.get("height")
     return {
         "title": f"File:{title}",
-        "url": info["url"],
+        "url": url,
+        "mime": mime,
         "license": meta.get("LicenseShortName", {}).get("value", "unknown"),
         "artist": meta.get("Artist", {}).get("value", "unknown"),
-        "size": f"{info.get('width')}x{info.get('height')}",
+        "size": f"{width}x{height}",
     }
 
 
@@ -159,6 +201,36 @@ def build_camera_fixture(slug: str, relative: str, description: str) -> None:
         print(f"camera/{slug}: original {source.size} -> small {small.size}  ({description})")
 
 
+def extract_video_frame(video_path: Path, target: Path) -> None:
+    """Extract the middle frame of a video into ``target`` (lossless PNG path)."""
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    duration = float(probe.stdout.strip())
+    png_path = target.with_suffix(".png")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-ss", f"{duration / 2:.3f}",
+            "-i", str(video_path),
+            "-frames:v", "1",
+            str(png_path),
+        ],
+        check=True,
+    )
+    with Image.open(png_path) as frame:
+        frame.convert("RGB").save(target, format="JPEG", quality=95)
+    png_path.unlink()
+
+
 def build_online_fixture(slug: str, title: str, description: str) -> dict:
     target_dir = ONLINE_FIXTURES / slug
     original_path = target_dir / "original.jpg"
@@ -170,14 +242,21 @@ def build_online_fixture(slug: str, title: str, description: str) -> dict:
     else:
         info = resolve_commons_file(title)
         target_dir.mkdir(parents=True, exist_ok=True)
-        original_path.write_bytes(fetch(info["url"]))
-        time.sleep(3)  # be polite to Wikimedia between downloads
-        size = (int(info["size"].split("x")[0]), int(info["size"].split("x")[1]))
+        if info["mime"].startswith("video/"):
+            suffix = Path(urllib.parse.urlparse(info["url"]).path).suffix or ".bin"
+            video_path = target_dir / f"source{suffix}"
+            video_path.write_bytes(fetch(info["url"], timeout=300))
+            time.sleep(20)  # be polite to Wikimedia between downloads
+            extract_video_frame(video_path, original_path)
+            print(f"online/{slug}: downloaded {video_path.name}, extracted middle frame  ({description})")
+        else:
+            original_path.write_bytes(fetch(info["url"]))
+            time.sleep(20)  # be polite to Wikimedia between downloads
+            print(f"online/{slug}: downloaded {info['size']}  ({description})")
 
         with Image.open(original_path) as source:
             small = make_small(source)
             small.save(target_dir / "small.jpg", format="JPEG", quality=SMALL_JPEG_QUALITY)
-        print(f"online/{slug}: downloaded {size[0]}x{size[1]} -> small {small.size}  ({description})")
         info["slug"] = slug
         info["description"] = description
         return info

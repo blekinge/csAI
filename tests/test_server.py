@@ -6,22 +6,15 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from csai import scene_hint, server
-from csai.server import (
-    app,
-    enhance_text,
-    gan_feedback_passes,
-    generative_params,
-    sharpen_input,
-    wants_readout,
-)
+from csai.server import app, generative_params, sharpen_input
 
 client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def _no_real_vlm(monkeypatch):
-    """Keep tests hermetic: /health must not probe a real model server."""
-    monkeypatch.setattr(scene_hint, "state", lambda: "unavailable")
+def _no_real_tagger(monkeypatch):
+    """Keep tests hermetic: /health must not depend on the local model files."""
+    monkeypatch.setattr(scene_hint, "state", lambda: "missing")
 
 
 def make_image() -> bytes:
@@ -34,7 +27,9 @@ def make_image() -> bytes:
 def test_health_reports_model() -> None:
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json()["status"] == "ok"
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["hint"] == "missing"
 
 
 def test_health_reports_diffbir_state(monkeypatch) -> None:
@@ -69,33 +64,16 @@ def test_generative_scene_hint_becomes_positive_prompt() -> None:
 
 def test_rejects_overlong_hint() -> None:
     response = client.post(
-        f"/api/enhance?mode=generative&hint={'x' * 201}",
+        f"/api/enhance?hint={'x' * 201}",
         files={"file": ("test.png", make_image(), "image/png")},
     )
     assert response.status_code == 422
 
 
-def test_wants_readout_modes() -> None:
-    # Text mode always reads; generative only when opted in; balanced never.
-    assert wants_readout("text", False) is True
-    assert wants_readout("generative", True) is True
-    assert wants_readout("generative", False) is False
-    assert wants_readout("balanced", True) is False
-
-
-def test_generative_readout_flag_accepted() -> None:
-    # The flag is validated even though generative itself needs DiffBIR.
-    response = client.post(
-        "/api/enhance?scale=2&mode=generative&readout=maybe",
-        files={"file": ("plate.png", make_image(), "image/png")},
-    )
-    assert response.status_code == 422
-
-
-def test_generative_mode_without_diffbir_returns_503(monkeypatch) -> None:
+def test_enhance_without_diffbir_returns_503(monkeypatch) -> None:
     monkeypatch.setenv("CSAI_DIFFBIR", "/nonexistent-diffbir")
     response = client.post(
-        "/api/enhance?scale=4&mode=generative",
+        "/api/enhance?scale=4",
         files={"file": ("plate.png", make_image(), "image/png")},
     )
     assert response.status_code == 503
@@ -108,7 +86,11 @@ def test_index_is_served() -> None:
     assert "csAI" in response.text
 
 
-def test_enhance_returns_png() -> None:
+def test_enhance_returns_png(monkeypatch) -> None:
+    # The generative pass always goes through DiffBIR; stub the worker so
+    # the test stays hermetic (no live worker needed) while the ONNX
+    # pre-pass, rescale and PNG encoding still run for real.
+    monkeypatch.setattr(server.DIFFBIR, "enhance", lambda image, **params: image)
     response = client.post(
         "/api/enhance?scale=2",
         files={"file": ("test.png", make_image(), "image/png")},
@@ -137,27 +119,6 @@ def test_rejects_non_image() -> None:
     assert response.status_code == 400
 
 
-def test_text_mode_returns_png() -> None:
-    response = client.post(
-        "/api/enhance?scale=4&mode=text",
-        files={"file": ("test.png", make_image(), "image/png")},
-    )
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "image/png"
-    assert response.headers["x-mode"] == "text"
-
-    with Image.open(io.BytesIO(response.content)) as result:
-        assert result.size == (128, 96)
-
-
-def test_rejects_unknown_mode() -> None:
-    response = client.post(
-        "/api/enhance?mode=magic",
-        files={"file": ("test.png", make_image(), "image/png")},
-    )
-    assert response.status_code == 422
-
-
 def test_rejects_invalid_intensity() -> None:
     response = client.post(
         "/api/enhance?intensity=150",
@@ -166,53 +127,26 @@ def test_rejects_invalid_intensity() -> None:
     assert response.status_code == 422
 
 
-def test_extreme_intensity_returns_png_and_reports_headers() -> None:
+def test_rejects_invalid_style() -> None:
     response = client.post(
-        "/api/enhance?scale=4&mode=text&intensity=100",
+        "/api/enhance?style=wild",
         files={"file": ("test.png", make_image(), "image/png")},
     )
-    assert response.status_code == 200
-    assert response.headers["x-mode"] == "text"
-    assert response.headers["x-intensity"] == "100"
-
-    with Image.open(io.BytesIO(response.content)) as result:
-        assert result.size == (128, 96)
+    assert response.status_code == 422
 
 
-def test_gan_feedback_passes_thresholds() -> None:
-    assert gan_feedback_passes(0) == 0
-    assert gan_feedback_passes(59) == 0
-    assert gan_feedback_passes(60) == 1
-    assert gan_feedback_passes(89) == 1
-    assert gan_feedback_passes(90) == 2
-    assert gan_feedback_passes(100) == 2
-
-
-def test_intensity_changes_the_enhancement() -> None:
+def test_intensity_changes_the_sharpening() -> None:
     image = Image.new("RGB", (64, 48), color=(100, 100, 100))
     ImageDraw.Draw(image).rectangle((16, 12, 47, 35), fill=(220, 220, 220))
-
-    gentle = enhance_text(image, 10)
-    extreme = enhance_text(image, 100)
-    assert gentle.tobytes() != extreme.tobytes()
-
-    # sharpen_input scales too: percent 80 vs 160 shifts edge pixels differently.
+    # sharpen_input scales with intensity: percent 80 vs 160 shifts edge pixels.
     assert sharpen_input(image, 0).tobytes() != sharpen_input(image, 100).tobytes()
 
 
 # --- scene hints -----------------------------------------------------------
 
 
-def test_health_reports_vlm_state() -> None:
-    response = client.get("/health")
-    assert response.status_code == 200
-    assert response.json()["vlm"] == "unavailable"
-
-
 def test_scene_hint_endpoint_returns_hint(monkeypatch) -> None:
-    monkeypatch.setattr(
-        scene_hint, "generate", lambda image, timeout=scene_hint.HINT_TIMEOUT_S: "trees and foliage"
-    )
+    monkeypatch.setattr(scene_hint, "generate", lambda image: "trees and foliage")
     response = client.post(
         "/api/scene-hint", files={"file": ("test.png", make_image(), "image/png")}
     )
@@ -221,7 +155,7 @@ def test_scene_hint_endpoint_returns_hint(monkeypatch) -> None:
 
 
 def test_scene_hint_endpoint_null_when_unavailable(monkeypatch) -> None:
-    monkeypatch.setattr(scene_hint, "generate", lambda image, timeout=scene_hint.HINT_TIMEOUT_S: None)
+    monkeypatch.setattr(scene_hint, "generate", lambda image: None)
     response = client.post(
         "/api/scene-hint", files={"file": ("test.png", make_image(), "image/png")}
     )
@@ -236,12 +170,10 @@ def test_scene_hint_rejects_non_image() -> None:
     assert response.status_code == 400
 
 
-def test_generative_empty_hint_is_generated_from_image(monkeypatch) -> None:
+def test_empty_hint_is_generated_from_image(monkeypatch) -> None:
     # An empty hint box must not leave the CLIP prior with the plate-oriented
-    # default: the pipeline asks the VLM what is in the frame and reports it.
-    monkeypatch.setattr(
-        scene_hint, "generate", lambda image, timeout=scene_hint.HINT_TIMEOUT_S: "trees and foliage"
-    )
+    # default: the pipeline asks the tagger what is in the frame and reports it.
+    monkeypatch.setattr(scene_hint, "generate", lambda image: "trees and foliage")
     captured: dict = {}
 
     def fake_enhance(image, **params):
@@ -250,7 +182,7 @@ def test_generative_empty_hint_is_generated_from_image(monkeypatch) -> None:
 
     monkeypatch.setattr(server.DIFFBIR, "enhance", fake_enhance)
     response = client.post(
-        "/api/enhance?scale=2&mode=generative",
+        "/api/enhance?scale=2",
         files={"file": ("test.png", make_image(), "image/png")},
     )
     assert response.status_code == 200
@@ -258,23 +190,23 @@ def test_generative_empty_hint_is_generated_from_image(monkeypatch) -> None:
     assert response.headers["x-scene-hint"] == urllib.parse.quote("trees and foliage")
 
 
-def test_generative_explicit_hint_skips_the_vlm(monkeypatch) -> None:
-    def boom(image, timeout=scene_hint.HINT_TIMEOUT_S):
-        raise AssertionError("the VLM must not run when a hint was given")
+def test_explicit_hint_skips_the_tagger(monkeypatch) -> None:
+    def boom(image):
+        raise AssertionError("the tagger must not run when a hint was given")
 
     monkeypatch.setattr(scene_hint, "generate", boom)
     monkeypatch.setattr(server.DIFFBIR, "enhance", lambda image, **params: image)
     response = client.post(
-        "/api/enhance?scale=2&mode=generative&hint=stormy%20sky",
+        "/api/enhance?scale=2&hint=stormy%20sky",
         files={"file": ("test.png", make_image(), "image/png")},
     )
     assert response.status_code == 200
     assert response.headers["x-scene-hint"] == urllib.parse.quote("stormy sky")
 
 
-def test_generative_without_vlm_keeps_default_prompt(monkeypatch) -> None:
-    # No VLM and no hint: the worker's default prompt stands (no pos_prompt).
-    monkeypatch.setattr(scene_hint, "generate", lambda image, timeout=scene_hint.HINT_TIMEOUT_S: None)
+def test_without_tagger_the_default_prompt_stands(monkeypatch) -> None:
+    # No tagger match and no hint: the worker's default prompt stands.
+    monkeypatch.setattr(scene_hint, "generate", lambda image: None)
     captured: dict = {}
 
     def fake_enhance(image, **params):
@@ -283,21 +215,9 @@ def test_generative_without_vlm_keeps_default_prompt(monkeypatch) -> None:
 
     monkeypatch.setattr(server.DIFFBIR, "enhance", fake_enhance)
     response = client.post(
-        "/api/enhance?scale=2&mode=generative",
+        "/api/enhance?scale=2",
         files={"file": ("test.png", make_image(), "image/png")},
     )
     assert response.status_code == 200
     assert "pos_prompt" not in captured
     assert "x-scene-hint" not in response.headers
-
-
-def test_balanced_mode_never_calls_the_vlm(monkeypatch) -> None:
-    def boom(image, timeout=scene_hint.HINT_TIMEOUT_S):
-        raise AssertionError("the VLM must not run outside generative mode")
-
-    monkeypatch.setattr(scene_hint, "generate", boom)
-    response = client.post(
-        "/api/enhance?scale=2&mode=balanced",
-        files={"file": ("test.png", make_image(), "image/png")},
-    )
-    assert response.status_code == 200

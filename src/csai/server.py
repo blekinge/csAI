@@ -1,4 +1,10 @@
-"""Local web server for the CSI-inspired image upscaler."""
+"""Local web server for csAI's generative image enhancer.
+
+One path: sharpen the input, run the Real-ESRGAN 4x ONNX pre-pass, then let
+the external DiffBIR worker repaint the missing detail. The scene hint that
+steers DiffBIR's CLIP prior is filled in from the image itself (in-project
+CLIP zero-shot tagging) when the request arrives without one.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +22,7 @@ from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from . import scene_hint
 from .diffbir import DiffBirClient, DiffBirUnavailable
@@ -31,7 +37,7 @@ app = FastAPI(title="csAI", version="0.1.0")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 _session: ort.InferenceSession | None = None
-_session_lock = __import__("threading").Lock()
+_session_lock = threading.Lock()
 DIFFBIR = DiffBirClient()
 
 
@@ -80,9 +86,9 @@ def dark_source_factor(image: Image.Image) -> float:
 
     Dark, low-luminance sources (night/IR traffic footage) have little
     headroom: running the full contrast/sharpen chain at them crushes the
-    scene into a high-contrast cutout and feeds the GAN noise it invents
-    detail on top of. Well-lit sources score 1.0 and behave exactly as
-    before; the factor ramps down for dimmer ones.
+    scene into a high-contrast cutout and feeds the diffusion model noise
+    it invents detail on top of. Well-lit sources score 1.0 and behave
+    exactly as before; the factor ramps down for dimmer ones.
     """
     gray = np.asarray(image.convert("L"), dtype=np.float32)
     mean = float(gray.mean())
@@ -105,113 +111,6 @@ def run_model(session: ort.InferenceSession, image: Image.Image) -> Image.Image:
     """Run one Real-ESRGAN pass and return the 4x image."""
     tensor = session.run(None, {"input": preprocess(image)})[0]
     return postprocess(tensor)
-
-
-def gan_feedback_passes(intensity: int) -> int:
-    """How many extra generative passes a high intensity earns.
-
-    Real-ESRGAN is a GAN: every pass *synthesises* plausible detail rather
-    than measuring what is really there. Feeding the model's own output back
-    in (downscaled to the input size) lets it re-interpret and re-invent that
-    detail — the generative "guessing" the CSI mode leans on.
-    """
-    if intensity >= 90:
-        return 2
-    if intensity >= 60:
-        return 1
-    return 0
-
-
-def run_model_with_feedback(
-    session: ort.InferenceSession, image: Image.Image, extra_passes: int
-) -> Image.Image:
-    """Upscale with optional GAN self-feedback passes before the final pass."""
-    current = image
-    for _ in range(extra_passes):
-        current = run_model(session, current).resize(image.size, Image.Resampling.LANCZOS)
-    return run_model(session, current)
-
-
-def enhance_text(image: Image.Image, intensity: int = 50) -> Image.Image:
-    """CSI-style text/plate boost.
-
-    Leans into the super-resolution model's habit of inventing plausible
-    detail: sharpening plus local-contrast enhancement makes edges read as
-    crisp glyphs. The result can look very legible while still being a guess.
-    Every coefficient scales with intensity (0-100); the default of 50
-    matches the original gentle settings. Dark sources additionally scale
-    the whole chain down (see :func:`dark_source_factor`) so dim footage is
-    not crushed into a cutout at the same intensity.
-    """
-    t = intensity / 100.0
-    f = dark_source_factor(image)
-
-    # Local contrast: push pixels away from a blurred version of themselves.
-    original = np.asarray(image, dtype=np.float32)
-    blurred = np.asarray(image.filter(ImageFilter.GaussianBlur(radius=4)), dtype=np.float32)
-    contrast = np.clip(original + (0.4 + 0.8 * t) * f * (original - blurred), 0, 255).astype(np.uint8)
-    enhanced = Image.fromarray(contrast)
-
-    # Two sharpening passes with a global contrast lift.
-    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=int((80 + 1.6 * intensity) * f), threshold=1))
-    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=1, percent=int((60 + 1.2 * intensity) * f), threshold=1))
-    return ImageEnhance.Contrast(enhanced).enhance(1.0 + 0.16 * t * f)
-
-
-def enhance_balanced(image: Image.Image, intensity: int = 50) -> Image.Image:
-    """Mild extra punch for balanced mode; neutral at or below intensity 50."""
-    if intensity <= 50:
-        return image
-    percent = int(1.2 * (intensity - 50))
-    return image.filter(ImageFilter.UnsharpMask(radius=1, percent=percent, threshold=1))
-
-
-_ocr_engine: object | None = None
-_ocr_lock = threading.Lock()
-
-
-def get_ocr_engine() -> object | None:
-    """Return a RapidOCR engine when the optional `ocr` extra is installed."""
-    global _ocr_engine
-    if _ocr_engine is not None:
-        return _ocr_engine or None
-
-    with _ocr_lock:
-        if _ocr_engine is None:
-            try:
-                from rapidocr_onnxruntime import RapidOCR
-
-                _ocr_engine = RapidOCR()
-            except ImportError:
-                _ocr_engine = False
-    return _ocr_engine or None
-
-
-def read_text(image: Image.Image) -> list[str]:
-    engine = get_ocr_engine()
-    if engine is None:
-        return []
-
-    rgb = np.asarray(image.convert("RGB"))
-    result, _ = engine(rgb[:, :, ::-1])
-    if not result:
-        return []
-    return [str(item[1]) for item in result]
-
-
-@app.get("/")
-def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
-
-
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {
-        "status": "ok",
-        "model": "ready" if MODEL_PATH.exists() else "missing",
-        "diffbir": DIFFBIR.state(),
-        "vlm": scene_hint.state(),
-    }
 
 
 def generative_params(intensity: int, style: str, hint: str = "") -> dict[str, object]:
@@ -245,48 +144,34 @@ def generative_params(intensity: int, style: str, hint: str = "") -> dict[str, o
     return params
 
 
-def wants_readout(mode: str, readout: bool) -> bool:
-    """Text mode always reads the result; generative reads when opted in."""
-    return mode == "text" or (mode == "generative" and readout)
-
-
 def _enhance_pipeline(
     image: Image.Image,
     *,
     scale: int,
-    mode: str,
     intensity: int,
     style: str,
     hint: str,
-    readout: bool,
-) -> tuple[bytes, int, tuple[int, int], list[str], str]:
+) -> tuple[bytes, int, tuple[int, int], str]:
     """The blocking enhancement pipeline: ONNX inference, the DiffBIR pass
-    (when generative), OCR readout and PNG encoding. Runs in a worker thread
-    so the event loop stays responsive while a refinement is in flight.
+    and PNG encoding. Runs in a worker thread so the event loop stays
+    responsive while a refinement is in flight.
 
-    Returns the PNG bytes, elapsed ms, output size, OCR lines and — for
-    generative mode — the scene hint actually used (auto-generated from the
-    image when the request arrived without one).
+    Returns the PNG bytes, elapsed ms, output size and the scene hint
+    actually used (auto-generated from the image when the request arrived
+    without one).
     """
     session = get_session()
     started = time.perf_counter()
 
-    if mode == "generative" and not hint.strip():
+    if not hint.strip():
         # An empty hint box means the CLIP prior would get the worker's
-        # plate-oriented default; ask the local VLM what is really in the
-        # frame instead. No VLM (or no description) -> keep the default.
+        # plate-oriented default; ask the scene tagger what is really in
+        # the frame instead. No tagger (or no match) -> keep the default.
         hint = scene_hint.generate(image) or ""
 
-    model_input = sharpen_input(image, intensity) if mode in ("text", "generative") else image
+    model_input = sharpen_input(image, intensity)
     try:
-        if mode == "generative":
-            # The DiffBIR pass below is the generative step; feeding the GAN's
-            # own output back in as well would just double the invention.
-            enhanced = run_model(session, model_input)
-        else:
-            # High intensities feed the GAN's own output back in for extra
-            # generative passes before the final upscale.
-            enhanced = run_model_with_feedback(session, model_input, gan_feedback_passes(intensity))
+        enhanced = run_model(session, model_input)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"AI enhancement failed: {exc}") from exc
 
@@ -294,28 +179,21 @@ def _enhance_pipeline(
         target_size = (enhanced.width * scale // 4, enhanced.height * scale // 4)
         enhanced = enhanced.resize(target_size, Image.Resampling.LANCZOS)
 
-    if mode == "text":
-        enhanced = enhance_text(enhanced, intensity)
-    elif mode == "generative":
-        params = generative_params(intensity, style, hint)
-        try:
-            enhanced = DIFFBIR.enhance(
-                enhanced,
-                steps=10 + int(intensity * 0.15),
-                seed=42,
-                **params,
-            )
-        except DiffBirUnavailable as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-    else:
-        enhanced = enhance_balanced(enhanced, intensity)
+    params = generative_params(intensity, style, hint)
+    try:
+        enhanced = DIFFBIR.enhance(
+            enhanced,
+            steps=10 + int(intensity * 0.15),
+            seed=42,
+            **params,
+        )
+    except DiffBirUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    text_readout = read_text(enhanced) if wants_readout(mode, readout) else []
     output = io.BytesIO()
     enhanced.save(output, format="PNG", optimize=True)
     elapsed_ms = round((time.perf_counter() - started) * 1000)
-    used_hint = hint if mode == "generative" else ""
-    return output.getvalue(), elapsed_ms, (enhanced.width, enhanced.height), text_readout, used_hint
+    return output.getvalue(), elapsed_ms, (enhanced.width, enhanced.height), hint
 
 
 def _decode_upload(content: bytes) -> tuple[Image.Image, tuple[int, int]]:
@@ -339,13 +217,29 @@ def _decode_upload(content: bytes) -> tuple[Image.Image, tuple[int, int]]:
     return image, (width, height)
 
 
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {
+        "status": "ok",
+        "model": "ready" if MODEL_PATH.exists() else "missing",
+        "diffbir": DIFFBIR.state(),
+        "hint": scene_hint.state(),
+    }
+
+
 @app.post("/api/scene-hint")
 async def scene_hint_endpoint(file: Annotated[UploadFile, File()]) -> dict[str, str | None]:
-    """Generate a scene hint for the uploaded image via the local VLM.
+    """Generate a scene hint for the uploaded image via CLIP zero-shot tagging.
 
-    Returns {"hint": null} when no vision server is reachable; the caller
-    (the UI) then leaves the Scene hint box empty and the enhancement falls
-    back to the worker's default prompt.
+    Returns {"hint": null} when the model files are missing or nothing in
+    the frame clears the similarity floor; the caller (the UI) then leaves
+    the Scene hint box empty and the enhancement falls back to the
+    worker's default prompt.
     """
     content = await file.read()
     image, _ = _decode_upload(content)
@@ -357,11 +251,9 @@ async def scene_hint_endpoint(file: Annotated[UploadFile, File()]) -> dict[str, 
 async def enhance(
     file: Annotated[UploadFile, File()],
     scale: Annotated[int, Query(ge=2, le=4)] = 4,
-    mode: Annotated[str, Query(pattern="^(balanced|text|generative)$")] = "balanced",
     intensity: Annotated[int, Query(ge=0, le=100)] = 75,
     style: Annotated[str, Query(pattern="^(faithful|csi)$")] = "faithful",
     hint: Annotated[str, Query(max_length=200)] = "",
-    readout: Annotated[bool, Query()] = False,
 ) -> Response:
     if scale not in (2, 3, 4):
         raise HTTPException(status_code=400, detail="Scale must be 2, 3, or 4.")
@@ -369,15 +261,13 @@ async def enhance(
     content = await file.read()
     image, (width, height) = _decode_upload(content)
 
-    png, elapsed_ms, (out_width, out_height), ocr_lines, used_hint = await run_in_threadpool(
+    png, elapsed_ms, (out_width, out_height), used_hint = await run_in_threadpool(
         _enhance_pipeline,
         image,
         scale=scale,
-        mode=mode,
         intensity=intensity,
         style=style,
         hint=hint,
-        readout=readout,
     )
 
     headers = {
@@ -385,12 +275,9 @@ async def enhance(
         "X-Processing-Time-Ms": str(elapsed_ms),
         "X-Input-Size": f"{width}x{height}",
         "X-Output-Size": f"{out_width}x{out_height}",
-        "X-Mode": mode,
-        "X-Style": style if mode == "generative" else "",
+        "X-Style": style,
         "X-Intensity": str(intensity),
     }
-    if ocr_lines:
-        headers["X-OCR-Text"] = urllib.parse.quote(" | ".join(ocr_lines))
     if used_hint:
         headers["X-Scene-Hint"] = urllib.parse.quote(used_hint)
     return Response(content=png, media_type="image/png", headers=headers)

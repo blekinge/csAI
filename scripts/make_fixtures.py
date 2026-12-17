@@ -1,4 +1,4 @@
-"""Create the benchmark fixtures used by scripts/benchmark.py.
+"""Create the traffic-camera fixtures used to validate the pipeline.
 
 Fixtures live under ``tests/fixtures/online/`` (gitignored) and are
 traffic-camera footage frames — stills captured by highway/street CCTV and
@@ -9,8 +9,9 @@ every source's title/URL/license/artist is recorded in
 and a middle frame is extracted with ffmpeg as the reference image.
 
 Each fixture directory contains ``original.jpg`` (full resolution) and
-``small.jpg`` (long edge downscaled, JPEG-compressed) so the benchmark can
-compare an enhanced small copy against the original.
+``small.jpg`` (long edge downscaled, JPEG-compressed) — the small copy is
+what gets uploaded, so an enhanced result can be compared against the
+original.
 """
 
 from __future__ import annotations
@@ -51,13 +52,13 @@ ONLINE_SOURCES = [
 SMALL_LONG_EDGE = 160
 SMALL_JPEG_QUALITY = 75
 # Download Commons thumbnails instead of full originals: plenty for a
-# benchmark reference and far more polite to Wikimedia's rate limits.
+# comparison reference and far more polite to Wikimedia's rate limits.
 # Wikimedia rejects non-standard thumbnail widths (w.wiki/GHai); the
 # standard steps are 20, 40, 60, 120, 250, 330, 500, 960, 1280, 1920, 3840.
 THUMB_WIDTH = 1280
 
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
-USER_AGENT = "csAI-fixtures/0.1 (local benchmark fixtures, inbound downloads only)"
+USER_AGENT = "csAI-fixtures/0.1 (local test fixtures, inbound downloads only)"
 
 
 def make_small(source: Image.Image) -> Image.Image:

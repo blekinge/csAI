@@ -175,20 +175,6 @@ h2 {
   line-height: 1.4;
 }
 
-.controls label.readout-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 42px;
-  font-weight: 400;
-}
-
-.readout-control input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
-}
-
 select,
 button,
 .download {
@@ -356,18 +342,6 @@ button:disabled {
   background: rgba(7, 16, 24, 0.5);
   color: var(--muted);
   font-size: 0.8rem;
-}
-
-.readout {
-  margin-top: 14px;
-  padding: 10px 12px;
-  border: 1px dashed var(--accent);
-  border-radius: 10px;
-  background: rgba(7, 16, 24, 0.6);
-  color: var(--text, #e8f1f5);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.85rem;
-  word-break: break-word;
 }
 
 .download {

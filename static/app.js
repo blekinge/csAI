@@ -1,16 +1,10 @@
 const dropzone = document.querySelector("#dropzone");
 const fileInput = document.querySelector("#file-input");
 const scaleInput = document.querySelector("#scale");
-const modeInput = document.querySelector("#mode");
-const styleControl = document.querySelector("#style-control");
 const styleInput = document.querySelector("#style");
-const readoutControl = document.querySelector("#readout-control");
-const readoutToggle = document.querySelector("#readout-toggle");
-const hintControl = document.querySelector("#hint-control");
 const hintInput = document.querySelector("#hint");
 const intensityInput = document.querySelector("#intensity");
 const intensityValue = document.querySelector("#intensity-value");
-const readout = document.querySelector("#readout");
 const enhanceButton = document.querySelector("#enhance-button");
 const resetButton = document.querySelector("#reset-button");
 const status = document.querySelector("#status");
@@ -52,7 +46,6 @@ function clearResults() {
   enhancedImage.hidden = true;
   slider.hidden = true;
   resultMeta.hidden = true;
-  readout.hidden = true;
   downloadLink.hidden = true;
   emptyState.hidden = false;
   updateSplit(50);
@@ -86,7 +79,7 @@ function selectFile(file) {
   showOriginal(file);
   enhanceButton.disabled = false;
   resetButton.disabled = false;
-  setStatus(`${file.name} ready. Choose a scale and enhance it.`);
+  setStatus(`${file.name} ready. Check the scene hint, then enhance.`);
   maybePrefillHint();
 }
 
@@ -95,28 +88,19 @@ async function enhanceImage() {
 
   enhanceButton.disabled = true;
   resetButton.disabled = true;
-  const intensity = Number(intensityInput.value);
   setStatus(
-    modeInput.value === "generative"
-      ? "Refining with the generative model — the first run loads it and can take a minute…"
-      : intensity >= 60
-        ? "Enhancing with the local AI model — high intensity adds generative feedback passes…"
-        : "Enhancing image with the local AI model…"
+    "Refining with the generative model — the first run loads it and can take a minute…"
   );
 
   const body = new FormData();
   body.append("file", selectedFile);
-  body.append("scale", scaleInput.value);
 
   try {
     const params = new URLSearchParams({
       scale: scaleInput.value,
-      mode: modeInput.value,
       intensity: intensityInput.value,
       style: styleInput.value,
-      // Text mode always reads out; generative only when the box is ticked.
-      readout: modeInput.value === "generative" && readoutToggle.checked,
-      hint: modeInput.value === "generative" ? hintInput.value : "",
+      hint: hintInput.value,
     });
     const response = await fetch(`/api/enhance?${params.toString()}`, {
       method: "POST",
@@ -147,18 +131,10 @@ async function enhanceImage() {
     outputSize.textContent = `Output: ${output || "unknown"}`;
     processingTime.textContent = elapsed ? `Processed in ${elapsed} ms` : "Processed";
 
-    const ocrText = response.headers.get("X-OCR-Text");
-    if (ocrText) {
-      readout.textContent = `Text readout: ${decodeURIComponent(ocrText)}`;
-      readout.hidden = false;
-    } else {
-      readout.hidden = true;
-    }
-
     // Surface the hint that was actually used, so an auto-generated one
     // (server fallback when the box was empty) is visible after the fact.
     const usedHint = response.headers.get("X-Scene-Hint");
-    if (usedHint && modeInput.value === "generative" && !hintInput.value.trim()) {
+    if (usedHint && !hintInput.value.trim()) {
       hintInput.value = decodeURIComponent(usedHint);
     }
 
@@ -180,27 +156,18 @@ function splitFromPointer(event) {
   updateSplit(((event.clientX - rect.left) / rect.width) * 100);
 }
 
-function syncModeControls() {
-  // Imagination, the OCR readout and the scene hint only exist for the
-  // generative engine.
-  const generative = modeInput.value === "generative";
-  styleControl.hidden = !generative;
-  readoutControl.hidden = !generative;
-  hintControl.hidden = !generative;
-}
-
 // The worker's default prompt is plate-oriented; on a landscape frame the
 // CLIP prior has nothing to paint. When the Scene hint box is empty, ask
-// the local vision model what is actually in the frame so the hint is
-// filled in before the slow generative pass — still editable, still clear.
+// the scene tagger what is actually in the frame so the hint is filled in
+// before the slow generative pass — still editable, still clearable.
 let hintPrefillInFlight = false;
 
 async function maybePrefillHint() {
-  if (modeInput.value !== "generative" || !selectedFile) return;
+  if (!selectedFile) return;
   if (hintInput.value.trim() || hintPrefillInFlight) return;
   hintPrefillInFlight = true;
   const previousStatus = status.textContent;
-  setStatus("Asking the local vision model for a scene hint…");
+  setStatus("Asking the scene tagger for a scene hint…");
   try {
     const body = new FormData();
     body.append("file", selectedFile);
@@ -222,38 +189,9 @@ async function maybePrefillHint() {
   }
 }
 
-function setIntensity(value) {
-  intensityInput.value = value;
-  intensityValue.textContent = value;
-}
-
-// Entering generative mode presets the combination that resolved the
-// ama-tornado foliage — Free imagination at full intensity — so the only
-// choices left are the image and the scene hint. The settings you had for
-// balanced/text are remembered and restored when you leave, so the shared
-// intensity slider never leaks generative aggression into the other modes.
-let preGenerative = null;
-const intensityHint = document.querySelector("#intensity-hint");
-const defaultIntensityHint = intensityHint.textContent;
-
-modeInput.addEventListener("change", () => {
-  if (modeInput.value === "generative") {
-    preGenerative = { style: styleInput.value, intensity: intensityInput.value };
-    styleInput.value = "csi";
-    setIntensity(100);
-    intensityHint.textContent =
-      "Here this loosens the cleaner's anchor and raises cfg: 100 lets the prior repaint texture; lower it to stay closer to the input.";
-  } else {
-    if (preGenerative) {
-      styleInput.value = preGenerative.style;
-      setIntensity(preGenerative.intensity);
-    }
-    intensityHint.textContent = defaultIntensityHint;
-  }
-  syncModeControls();
-  maybePrefillHint();
+intensityInput.addEventListener("input", () => {
+  intensityValue.textContent = intensityInput.value;
 });
-syncModeControls();
 
 dropzone.addEventListener("click", () => fileInput.click());
 dropzone.addEventListener("keydown", (event) => {
@@ -266,10 +204,6 @@ dropzone.setAttribute("tabindex", "0");
 dropzone.setAttribute("role", "button");
 
 fileInput.addEventListener("change", () => selectFile(fileInput.files[0]));
-
-intensityInput.addEventListener("input", () => {
-  intensityValue.textContent = intensityInput.value;
-});
 
 for (const eventName of ["dragenter", "dragover"]) {
   dropzone.addEventListener(eventName, (event) => {

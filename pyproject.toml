@@ -1,7 +1,7 @@
 [project]
 name = "csai"
 version = "0.1.0"
-description = "A CSI-inspired local AI image upscaler for low-resolution photos."
+description = "A CSI-inspired local generative image enhancer for low-resolution photos."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -11,12 +11,10 @@ dependencies = [
     "numpy>=1.26.0",
     "pillow>=10.0.0",
     "onnxruntime>=1.18.0",
+    "tokenizers>=1.0.0",
 ]
 
 [project.optional-dependencies]
-ocr = [
-    "rapidocr-onnxruntime>=1.3.0",
-]
 gpu = [
     "onnxruntime-gpu>=1.18.0",
 ]

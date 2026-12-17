@@ -1,4 +1,4 @@
-"""Set up the external DiffBIR install that csAI's generative mode needs.
+"""Set up the external DiffBIR install that csAI's enhancement pipeline needs.
 
 Everything DiffBIR-specific lives outside the csAI repo (see the README
 postscript): the clone, its venv, two small patches for modern torch and
@@ -242,7 +242,7 @@ def _download(url: str, destination: Path, total_bytes: int) -> None:
 
 def step_weights(repo: Path, skip: bool) -> None:
     if skip:
-        print("[weights] skipped — generative mode will fail until they are present")
+        print("[weights] skipped — enhancement will fail until they are present")
         return
     weights_dir = repo / "weights"
     weights_dir.mkdir(parents=True, exist_ok=True)

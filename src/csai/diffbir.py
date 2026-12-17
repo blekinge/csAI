@@ -3,7 +3,7 @@
 The worker (``csai.diffbir_worker``) runs under DiffBIR's own venv and keeps
 the model in VRAM; this module spawns it on first use, waits for it, and
 sends images to it. Everything is optional: with no DiffBIR setup on the
-machine the generative mode reports 503 and the rest of the app is
+machine every enhancement reports 503 and the rest of the app is
 untouched.
 """
 
@@ -67,7 +67,7 @@ def _setup_error() -> DiffBirUnavailable:
         missing.append("the model weights")
     what = ", ".join(missing) if missing else "the DiffBIR install"
     return DiffBirUnavailable(
-        f"generative mode needs DiffBIR at {repo}, but {what} is missing. "
+        f"csAI needs DiffBIR at {repo}, but {what} is missing. "
         f"Set it up with: {SETUP_COMMAND}"
     )
 

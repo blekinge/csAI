@@ -8,8 +8,8 @@ diffbir``), loads the BID v2.1 loop once and answers on 127.0.0.1:
     POST /enhance  JSON {"png": <base64>, ...} -> image/png
 
 After ``CSAI_DIFFBIR_IDLE_UNLOAD`` seconds of no requests (default 180, 0
-disables) the model is unloaded, so a basalt capped to share the GPU gets
-the whole card back while the app is not asking for generative passes.
+disables) the model is unloaded, so anything else sharing the GPU gets the
+whole card back while the app is not asking for refinement passes.
 """
 
 from __future__ import annotations

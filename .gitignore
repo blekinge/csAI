@@ -2,11 +2,9 @@
 .idea/
 __pycache__/
 *.py[cod]
-models/*.onnx
+models/
 uv.lock
 
-# Benchmark fixtures contain personal camera images; review before committing.
+# Traffic-camera fixtures may contain personal imagery; review before committing.
 tests/fixtures/camera/
 tests/fixtures/online/
-benchmarks/results/
-benchmarks/text_scan.jsonl

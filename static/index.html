@@ -3,17 +3,18 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>csAI — CSI-inspired image upscaler</title>
+    <title>csAI — CSI-inspired generative image enhancer</title>
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
     <main class="shell">
       <header class="hero">
         <p class="eyebrow">Local AI image processing</p>
-        <h1>Enhance low-resolution evidence</h1>
+        <h1>Regenerate low-resolution evidence</h1>
         <p class="lede">
-          Drop in a blurry image and let a real super-resolution AI model enlarge it.
-          Inspired by television forensics, grounded in what image AI can actually do.
+          Drop in a blurry image and let a local diffusion model repaint the
+          missing detail at 4× size. Inspired by television forensics, grounded
+          in what image AI can actually do.
         </p>
       </header>
 
@@ -36,26 +37,14 @@
                 <option value="4" selected>4×</option>
               </select>
             </label>
-            <label>
-              Mode
-              <select id="mode">
-                <option value="balanced" selected>Balanced</option>
-                <option value="text">Text / plates (CSI)</option>
-                <option value="generative">Generative (DiffBIR)</option>
-              </select>
-            </label>
-            <label id="style-control" hidden>
+            <label id="style-control">
               Imagination
               <select id="style">
-                <option value="faithful" selected>Faithful — refines what's there</option>
-                <option value="csi">Free — lets it guess</option>
+                <option value="faithful">Faithful — refines what's there</option>
+                <option value="csi" selected>Free — lets it guess</option>
               </select>
             </label>
-            <label class="readout-control" id="readout-control" hidden>
-              <input id="readout-toggle" type="checkbox" checked />
-              Read text out (OCR)
-            </label>
-            <label class="hint-control" id="hint-control" hidden>
+            <label class="hint-control" id="hint-control">
               Scene hint
               <input
                 id="hint"
@@ -65,9 +54,9 @@
               />
             </label>
             <label class="intensity-control">
-              <span>Intensity <output id="intensity-value">75</output></span>
-              <input id="intensity" type="range" min="0" max="100" step="5" value="75" />
-              <small id="intensity-hint">60+ lets the GAN re-invent detail; 90+ doubles the guesswork.</small>
+              <span>Intensity <output id="intensity-value">100</output></span>
+              <input id="intensity" type="range" min="0" max="100" step="5" value="100" />
+              <small id="intensity-hint">Scales the pre-sharpen and the diffusion steps; in Free it also loosens the cleaner's anchor and raises cfg, so 100 lets the prior repaint texture while lower values stay closer to the input.</small>
             </label>
             <button id="enhance-button" type="button" disabled>Enhance image</button>
             <button id="reset-button" type="button" disabled>Start over</button>
@@ -93,7 +82,6 @@
             <span id="output-size"></span>
             <span id="processing-time"></span>
           </div>
-          <p class="readout" id="readout" hidden></p>
           <a id="download-link" class="download" hidden download>Download enhanced PNG</a>
         </div>
       </section>

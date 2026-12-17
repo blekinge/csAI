@@ -1,0 +1,92 @@
+# csAI
+
+csAI is a local, CSI-inspired web app for enlarging low-resolution images with a real AI super-resolution model. It is designed for photographs, screenshots, faces, and text-heavy scenes, while being explicit about the limits of AI enhancement.
+
+> **Important:** AI upscaling can make an image larger and improve perceived sharpness, but it cannot recover information that was never captured. Treat enhanced images as plausible estimates, not forensic evidence.
+
+## Features
+
+- Local processing: images stay on your computer.
+- Drag-and-drop browser interface.
+- 2×, 3×, and 4× output scales.
+- Interactive before/after comparison slider.
+- Real-ESRGAN general-purpose super-resolution through ONNX Runtime.
+- PNG download for every result.
+
+## Requirements
+
+- [uv](https://docs.astral.sh/uv/)
+- An internet connection for the first model download.
+
+## Setup
+
+Install the Python dependencies:
+
+```bash
+uv sync
+```
+
+Download and verify the AI model:
+
+```bash
+uv run python scripts/download_model.py
+```
+
+The model is stored in `models/realesr-general-x4v3.onnx` and is not committed to the repository.
+
+## Run
+
+```bash
+uv run csai
+```
+
+Then open <http://127.0.0.1:8000>.
+
+To use a different port:
+
+```bash
+uv run csai --port 8080
+```
+
+## How it works
+
+1. The browser sends the selected image to the local FastAPI server.
+2. The server converts the image to an RGB float tensor.
+3. ONNX Runtime runs the Real-ESRGAN general x4v3 model.
+4. The result is converted back to an image, resized for 2× or 3× output when requested, and returned as a PNG.
+
+The default model is a lightweight general-purpose model. It is a good starting point for photos and screenshots, but it can invent plausible texture where the source image contains no recoverable detail.
+
+## Model and license
+
+- Real-ESRGAN weights and architecture: BSD-3-Clause, copyright Xintao Wang and contributors.
+- ONNX export used here: `CoderViking/realesr-general-x4v3-onnx`.
+- Project license: Apache-2.0, see `LICENSE`.
+
+## Benchmarking
+
+A small benchmark compares the model's 4× reconstruction against full-resolution
+camera originals:
+
+```bash
+uv run python scripts/make_fixtures.py   # build small test copies from a camera folder
+uv run python scripts/benchmark.py       # measure how closely the output matches the original
+```
+
+For every fixture it reports PSNR, SSIM and gradient correlation against the
+original scaled to the enhanced size, plus a plain Lanczos upscale as a
+baseline, and writes three-panel comparison images to `benchmarks/results/`.
+
+Note: `scripts/make_fixtures.py` reads from a personal camera directory and the
+fixtures are gitignored. The benchmark results directory is also gitignored.
+
+## Project layout
+
+```text
+src/csai/server.py       FastAPI server and ONNX inference
+static/                  Browser interface
+scripts/download_model.py Model downloader with checksum verification
+scripts/make_fixtures.py Benchmark fixture generator (personal camera images)
+scripts/benchmark.py     Regeneration-quality benchmark
+models/                  Downloaded model files (ignored by git)
+```

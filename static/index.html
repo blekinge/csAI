@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>csAI — CSI-inspired image upscaler</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="hero">
+        <p class="eyebrow">Local AI image processing</p>
+        <h1>Enhance low-resolution evidence</h1>
+        <p class="lede">
+          Drop in a blurry image and let a real super-resolution AI model enlarge it.
+          Inspired by television forensics, grounded in what image AI can actually do.
+        </p>
+      </header>
+
+      <section class="workspace" aria-label="Image enhancement workspace">
+        <div class="panel upload-panel">
+          <h2>1. Add an image</h2>
+          <label class="dropzone" id="dropzone" for="file-input">
+            <input id="file-input" type="file" accept="image/*" />
+            <span class="drop-icon" aria-hidden="true">⌕</span>
+            <strong>Drop an image here</strong>
+            <span>or click to browse</span>
+            <small>JPG, PNG, WebP and other browser-readable images. Max 20 MB.</small>
+          </label>
+          <div class="controls">
+            <label>
+              Output scale
+              <select id="scale">
+                <option value="2">2×</option>
+                <option value="3">3×</option>
+                <option value="4" selected>4×</option>
+              </select>
+            </label>
+            <button id="enhance-button" type="button" disabled>Enhance image</button>
+            <button id="reset-button" type="button" disabled>Start over</button>
+          </div>
+          <p class="status" id="status" role="status">Waiting for an image.</p>
+        </div>
+
+        <div class="panel result-panel">
+          <h2>2. Compare and download</h2>
+          <div class="comparison" id="comparison">
+            <div class="empty-state" id="empty-state">
+              <span aria-hidden="true">▧</span>
+              <p>Your enhanced image will appear here.</p>
+            </div>
+            <img id="original-image" alt="Original uploaded image" hidden />
+            <img id="enhanced-image" alt="AI enhanced image" hidden />
+            <div class="slider" id="slider" hidden>
+              <span></span>
+            </div>
+          </div>
+          <div class="result-meta" id="result-meta" hidden>
+            <span id="input-size"></span>
+            <span id="output-size"></span>
+            <span id="processing-time"></span>
+          </div>
+          <a id="download-link" class="download" hidden download>Download enhanced PNG</a>
+        </div>
+      </section>
+
+      <footer>
+        <p>
+          <strong>Reality check:</strong> AI upscaling can improve perceived sharpness and enlarge an image,
+          but it cannot recover detail that was never recorded. Treat results as estimates, not proof.
+        </p>
+      </footer>
+    </main>
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

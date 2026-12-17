@@ -1,0 +1,10 @@
+.venv/
+.idea/
+__pycache__/
+*.py[cod]
+models/*.onnx
+uv.lock
+
+# Benchmark fixtures contain personal camera images; review before committing.
+tests/fixtures/camera/
+benchmarks/results/

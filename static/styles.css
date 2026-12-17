@@ -149,6 +149,32 @@ h2 {
   font-weight: 700;
 }
 
+.intensity-control {
+  min-width: 190px;
+}
+
+.intensity-control > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.intensity-control output {
+  color: var(--text);
+}
+
+.intensity-control input[type="range"] {
+  width: 100%;
+  min-height: 24px;
+  accent-color: var(--accent);
+}
+
+.intensity-control small {
+  color: var(--muted);
+  font-weight: 400;
+  line-height: 1.4;
+}
+
 select,
 button,
 .download {

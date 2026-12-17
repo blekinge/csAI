@@ -43,6 +43,11 @@
                 <option value="text">Text / plates (CSI)</option>
               </select>
             </label>
+            <label class="intensity-control">
+              <span>Intensity <output id="intensity-value">75</output></span>
+              <input id="intensity" type="range" min="0" max="100" step="5" value="75" />
+              <small id="intensity-hint">60+ lets the GAN re-invent detail; 90+ doubles the guesswork.</small>
+            </label>
             <button id="enhance-button" type="button" disabled>Enhance image</button>
             <button id="reset-button" type="button" disabled>Start over</button>
           </div>

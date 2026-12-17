@@ -1,9 +1,9 @@
 import io
 
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
-from csai.server import app
+from csai.server import app, enhance_text, gan_feedback_passes, sharpen_input
 
 client = TestClient(app)
 
@@ -75,3 +75,45 @@ def test_rejects_unknown_mode() -> None:
         files={"file": ("test.png", make_image(), "image/png")},
     )
     assert response.status_code == 422
+
+
+def test_rejects_invalid_intensity() -> None:
+    response = client.post(
+        "/api/enhance?intensity=150",
+        files={"file": ("test.png", make_image(), "image/png")},
+    )
+    assert response.status_code == 422
+
+
+def test_extreme_intensity_returns_png_and_reports_headers() -> None:
+    response = client.post(
+        "/api/enhance?scale=4&mode=text&intensity=100",
+        files={"file": ("test.png", make_image(), "image/png")},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-mode"] == "text"
+    assert response.headers["x-intensity"] == "100"
+
+    with Image.open(io.BytesIO(response.content)) as result:
+        assert result.size == (128, 96)
+
+
+def test_gan_feedback_passes_thresholds() -> None:
+    assert gan_feedback_passes(0) == 0
+    assert gan_feedback_passes(59) == 0
+    assert gan_feedback_passes(60) == 1
+    assert gan_feedback_passes(89) == 1
+    assert gan_feedback_passes(90) == 2
+    assert gan_feedback_passes(100) == 2
+
+
+def test_intensity_changes_the_enhancement() -> None:
+    image = Image.new("RGB", (64, 48), color=(100, 100, 100))
+    ImageDraw.Draw(image).rectangle((16, 12, 47, 35), fill=(220, 220, 220))
+
+    gentle = enhance_text(image, 10)
+    extreme = enhance_text(image, 100)
+    assert gentle.tobytes() != extreme.tobytes()
+
+    # sharpen_input scales too: percent 80 vs 160 shifts edge pixels differently.
+    assert sharpen_input(image, 0).tobytes() != sharpen_input(image, 100).tobytes()

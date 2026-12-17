@@ -42,9 +42,21 @@ def get_session() -> ort.InferenceSession:
                     status_code=503,
                     detail="The AI model is not downloaded yet. Run: uv run python scripts/download_model.py",
                 )
-            providers = ort.get_available_providers()
-            preferred = [provider for provider in ("CUDAExecutionProvider", "CPUExecutionProvider") if provider in providers]
-            _session = ort.InferenceSession(str(MODEL_PATH), providers=preferred or ["CPUExecutionProvider"])
+            # Prefer CUDA when the runtime can actually create a session on it
+            # (the GPU may be busy with another model); fall back to CPU.
+            candidates = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
+            last_error: Exception | None = None
+            for provider in candidates or ["CPUExecutionProvider"]:
+                try:
+                    _session = ort.InferenceSession(str(MODEL_PATH), providers=[provider])
+                    break
+                except Exception as exc:  # noqa: BLE001 - try the next provider
+                    last_error = exc
+            if _session is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Could not start the AI model on any provider: {last_error}",
+                )
     return _session
 
 
@@ -58,28 +70,76 @@ def postprocess(tensor: np.ndarray) -> Image.Image:
     return Image.fromarray(rgb)
 
 
-def sharpen_input(image: Image.Image) -> Image.Image:
-    """Give the model slightly crisper edges to work with before upscaling."""
-    return image.filter(ImageFilter.UnsharpMask(radius=1, percent=120, threshold=2))
+def sharpen_input(image: Image.Image, intensity: int = 50) -> Image.Image:
+    """Give the model crisper edges to work with before upscaling.
+
+    The percent scales with intensity; the default of 50 matches the
+    original gentle 120% pre-sharpen.
+    """
+    percent = int(80 + 0.8 * intensity)
+    return image.filter(ImageFilter.UnsharpMask(radius=1, percent=percent, threshold=2))
 
 
-def enhance_text(image: Image.Image) -> Image.Image:
+def run_model(session: ort.InferenceSession, image: Image.Image) -> Image.Image:
+    """Run one Real-ESRGAN pass and return the 4x image."""
+    tensor = session.run(None, {"input": preprocess(image)})[0]
+    return postprocess(tensor)
+
+
+def gan_feedback_passes(intensity: int) -> int:
+    """How many extra generative passes a high intensity earns.
+
+    Real-ESRGAN is a GAN: every pass *synthesises* plausible detail rather
+    than measuring what is really there. Feeding the model's own output back
+    in (downscaled to the input size) lets it re-interpret and re-invent that
+    detail — the generative "guessing" the CSI mode leans on.
+    """
+    if intensity >= 90:
+        return 2
+    if intensity >= 60:
+        return 1
+    return 0
+
+
+def run_model_with_feedback(
+    session: ort.InferenceSession, image: Image.Image, extra_passes: int
+) -> Image.Image:
+    """Upscale with optional GAN self-feedback passes before the final pass."""
+    current = image
+    for _ in range(extra_passes):
+        current = run_model(session, current).resize(image.size, Image.Resampling.LANCZOS)
+    return run_model(session, current)
+
+
+def enhance_text(image: Image.Image, intensity: int = 50) -> Image.Image:
     """CSI-style text/plate boost.
 
     Leans into the super-resolution model's habit of inventing plausible
     detail: sharpening plus local-contrast enhancement makes edges read as
     crisp glyphs. The result can look very legible while still being a guess.
+    Every coefficient scales with intensity (0-100); the default of 50
+    matches the original gentle settings.
     """
+    t = intensity / 100.0
+
     # Local contrast: push pixels away from a blurred version of themselves.
     original = np.asarray(image, dtype=np.float32)
     blurred = np.asarray(image.filter(ImageFilter.GaussianBlur(radius=4)), dtype=np.float32)
-    contrast = np.clip(original + 0.8 * (original - blurred), 0, 255).astype(np.uint8)
+    contrast = np.clip(original + (0.4 + 0.8 * t) * (original - blurred), 0, 255).astype(np.uint8)
     enhanced = Image.fromarray(contrast)
 
-    # Two sharpening passes with a gentle global contrast lift.
-    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=160, threshold=1))
-    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=1, percent=120, threshold=1))
-    return ImageEnhance.Contrast(enhanced).enhance(1.08)
+    # Two sharpening passes with a global contrast lift.
+    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=int(80 + 1.6 * intensity), threshold=1))
+    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=1, percent=int(60 + 1.2 * intensity), threshold=1))
+    return ImageEnhance.Contrast(enhanced).enhance(1.0 + 0.16 * t)
+
+
+def enhance_balanced(image: Image.Image, intensity: int = 50) -> Image.Image:
+    """Mild extra punch for balanced mode; neutral at or below intensity 50."""
+    if intensity <= 50:
+        return image
+    percent = int(1.2 * (intensity - 50))
+    return image.filter(ImageFilter.UnsharpMask(radius=1, percent=percent, threshold=1))
 
 
 _ocr_engine: object | None = None
@@ -133,6 +193,7 @@ async def enhance(
     file: Annotated[UploadFile, File()],
     scale: Annotated[int, Query(ge=2, le=4)] = 4,
     mode: Annotated[str, Query(pattern="^(balanced|text)$")] = "balanced",
+    intensity: Annotated[int, Query(ge=0, le=100)] = 75,
 ) -> Response:
     if scale not in (2, 3, 4):
         raise HTTPException(status_code=400, detail="Scale must be 2, 3, or 4.")
@@ -158,21 +219,22 @@ async def enhance(
     session = get_session()
     started = time.perf_counter()
 
-    model_input = sharpen_input(image) if mode == "text" else image
+    model_input = sharpen_input(image, intensity) if mode == "text" else image
     try:
-        tensor = session.run(None, {"input": preprocess(model_input)})[0]
+        # High intensities feed the GAN's own output back in for extra
+        # generative passes before the final upscale.
+        enhanced = run_model_with_feedback(session, model_input, gan_feedback_passes(intensity))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"AI enhancement failed: {exc}") from exc
 
     if scale != 4:
-        enhanced = postprocess(tensor)
         target_size = (enhanced.width * scale // 4, enhanced.height * scale // 4)
         enhanced = enhanced.resize(target_size, Image.Resampling.LANCZOS)
-    else:
-        enhanced = postprocess(tensor)
 
     if mode == "text":
-        enhanced = enhance_text(enhanced)
+        enhanced = enhance_text(enhanced, intensity)
+    else:
+        enhanced = enhance_balanced(enhanced, intensity)
 
     readout = read_text(enhanced) if mode == "text" else []
 
@@ -186,6 +248,7 @@ async def enhance(
         "X-Input-Size": f"{width}x{height}",
         "X-Output-Size": f"{enhanced.width}x{enhanced.height}",
         "X-Mode": mode,
+        "X-Intensity": str(intensity),
     }
     if readout:
         headers["X-OCR-Text"] = urllib.parse.quote(" | ".join(readout))

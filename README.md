@@ -10,6 +10,7 @@ csAI is a local, CSI-inspired web app for enlarging low-resolution images with a
 - Drag-and-drop browser interface.
 - 2×, 3×, and 4× output scales.
 - Two enhancement modes: **Balanced** (faithful upscaling) and **Text / plates (CSI)** — a sharpened, contrast-boosted pass that leans into the model's tendency to invent crisp glyph detail, for license plates and small text.
+- An **Intensity** slider (0–100): higher settings pre-sharpen harder, run extra generative feedback passes through the GAN, and push the post-processing further. At 60+ the model re-interprets its own output; at 90+ the guesswork doubles.
 - Interactive before/after comparison slider.
 - Real-ESRGAN general-purpose super-resolution through ONNX Runtime.
 - PNG download for every result.
@@ -68,6 +69,47 @@ glyphs. This is the "magical CSI enhancement": plates and lettering often look
 far more readable than the source supports, and individual characters can be
 plausible guesses rather than the truth. Use it for curiosity and triage, not
 as evidence.
+
+### Intensity
+
+Both modes scale with the intensity slider (0–100, UI default 75):
+
+- **0–59** — gentle: the model runs once on the (lightly sharpened, in text
+  mode) input; post-processing stays close to the original.
+- **60–89** — the GAN self-feedback loop kicks in: the model's own output is
+  downscaled and fed back through it for one extra pass, letting it
+  re-synthesise detail before the final upscale.
+- **90–100** — two feedback passes plus the strongest sharpen/contrast chain.
+
+Because Real-ESRGAN is a GAN, every pass *synthesises* plausible texture rather
+than measuring what is there. High intensity therefore amplifies invention as
+much as legibility — great for the CSI effect, worse for accuracy. The API
+exposes it as `intensity` on `/api/enhance` (0–100) and echoes it back in the
+`X-Intensity` response header.
+
+### GPU acceleration
+
+Install the optional extra and the server will prefer `CUDAExecutionProvider`
+whenever ONNX Runtime can create a session on it (falling back to CPU when the
+GPU is busy or unavailable):
+
+```bash
+uv sync --extra gpu
+```
+
+The GPU build of ONNX Runtime 1.32 expects the CUDA 13 runtime libraries
+(`libcudart`, `libcublas`, `libcublasLt`, `libcurand`) and cuDNN 9 to be
+findable. They are not always installed system-wide; on a machine that has
+them elsewhere (for example bundled with another CUDA 13 application), put
+those directories on the library path before starting the server:
+
+```bash
+export LD_LIBRARY_PATH="/path/to/cuda13/libs:$HOME/.local/share/csai/cuda-libs"
+uv run --extra gpu csai
+```
+
+The extra can be combined with the OCR extra; the GPU runtime survives the
+CPU `onnxruntime` that RapidOCR pulls in.
 
 To also get an OCR readout of what the enhancement resolved, install the
 optional extra:

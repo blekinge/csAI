@@ -2,6 +2,8 @@ const dropzone = document.querySelector("#dropzone");
 const fileInput = document.querySelector("#file-input");
 const scaleInput = document.querySelector("#scale");
 const modeInput = document.querySelector("#mode");
+const intensityInput = document.querySelector("#intensity");
+const intensityValue = document.querySelector("#intensity-value");
 const readout = document.querySelector("#readout");
 const enhanceButton = document.querySelector("#enhance-button");
 const resetButton = document.querySelector("#reset-button");
@@ -86,7 +88,12 @@ async function enhanceImage() {
 
   enhanceButton.disabled = true;
   resetButton.disabled = true;
-  setStatus("Enhancing image with the local AI model…");
+  const intensity = Number(intensityInput.value);
+  setStatus(
+    intensity >= 60
+      ? "Enhancing with the local AI model — high intensity adds generative feedback passes…"
+      : "Enhancing image with the local AI model…"
+  );
 
   const body = new FormData();
   body.append("file", selectedFile);
@@ -96,6 +103,7 @@ async function enhanceImage() {
     const params = new URLSearchParams({
       scale: scaleInput.value,
       mode: modeInput.value,
+      intensity: intensityInput.value,
     });
     const response = await fetch(`/api/enhance?${params.toString()}`, {
       method: "POST",
@@ -163,6 +171,10 @@ dropzone.setAttribute("tabindex", "0");
 dropzone.setAttribute("role", "button");
 
 fileInput.addEventListener("change", () => selectFile(fileInput.files[0]));
+
+intensityInput.addEventListener("input", () => {
+  intensityValue.textContent = intensityInput.value;
+});
 
 for (const eventName of ["dragenter", "dragover"]) {
   dropzone.addEventListener(eventName, (event) => {

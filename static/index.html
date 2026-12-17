@@ -8,6 +8,10 @@
   </head>
   <body>
     <main class="shell">
+      <nav class="page-nav" aria-label="csAI pages">
+        <a href="/" aria-current="page">Enhance</a>
+        <a href="/roundtrip">Round-trip check</a>
+      </nav>
       <header class="hero">
         <p class="eyebrow">Local AI image processing</p>
         <h1>Regenerate low-resolution evidence</h1>
@@ -23,6 +27,7 @@
           <h2>1. Add an image</h2>
           <label class="dropzone" id="dropzone" for="file-input">
             <input id="file-input" type="file" accept="image/*" />
+            <img class="dropzone-preview" id="dropzone-preview" alt="Selected image" hidden />
             <span class="drop-icon" aria-hidden="true">⌕</span>
             <strong>Drop an image here</strong>
             <span>or click to browse</span>
@@ -73,6 +78,11 @@
             </div>
             <img id="original-image" alt="Original uploaded image" hidden />
             <img id="enhanced-image" alt="AI enhanced image" hidden />
+            <div class="busy-state" id="busy-state" hidden>
+              <span class="busy-spinner" aria-hidden="true"></span>
+              <p>Regenerating detail…</p>
+              <small>This can take up to a minute.</small>
+            </div>
             <div class="slider" id="slider" hidden>
               <span></span>
             </div>

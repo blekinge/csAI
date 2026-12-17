@@ -222,6 +222,13 @@ def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/roundtrip")
+def roundtrip() -> FileResponse:
+    """The alternative round-trip fidelity page (downscale → regenerate →
+    wipe against the untouched original)."""
+    return FileResponse(STATIC_DIR / "roundtrip.html")
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {

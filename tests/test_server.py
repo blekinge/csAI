@@ -86,6 +86,13 @@ def test_index_is_served() -> None:
     assert "csAI" in response.text
 
 
+def test_roundtrip_page_is_served() -> None:
+    response = client.get("/roundtrip")
+    assert response.status_code == 200
+    assert "round-trip" in response.text.lower()
+    assert "/static/roundtrip.js" in response.text
+
+
 def test_enhance_returns_png(monkeypatch) -> None:
     # The generative pass always goes through DiffBIR; stub the worker so
     # the test stays hermetic (no live worker needed) while the ONNX

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>csAI — round-trip fidelity check</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <nav class="page-nav" aria-label="csAI pages">
+        <a href="/">Enhance</a>
+        <a href="/roundtrip" aria-current="page">Round-trip check</a>
+      </nav>
+      <header class="hero">
+        <p class="eyebrow">Local AI image processing</p>
+        <h1>How close can the model come?</h1>
+        <p class="lede">
+          Upload a full-size photo. This page shrinks it down in your browser,
+          sends the small version through the enhancer to be rebuilt at full
+          size, then wipes the result against the untouched original — a
+          ground-truth look at what the generative pass actually recovers.
+        </p>
+      </header>
+
+      <section class="workspace" aria-label="Round-trip fidelity workspace">
+        <div class="panel upload-panel">
+          <h2>1. Add a full-size image</h2>
+          <label class="dropzone" id="dropzone" for="file-input">
+            <input id="file-input" type="file" accept="image/*" />
+            <img class="dropzone-preview" id="dropzone-preview" alt="Downscaled model input" hidden />
+            <span class="drop-icon" aria-hidden="true">⌕</span>
+            <strong>Drop a full-size image here</strong>
+            <span>or click to browse</span>
+            <small>It is downscaled in your browser first; only the small version ever reaches the model. Max 20 MB.</small>
+          </label>
+          <div class="controls">
+            <label>
+              Downscale factor
+              <select id="downscale">
+                <option value="2">2×</option>
+                <option value="3">3×</option>
+                <option value="4" selected>4×</option>
+              </select>
+            </label>
+            <label id="style-control">
+              Imagination
+              <select id="style">
+                <option value="faithful" selected>Faithful — refines what's there</option>
+                <option value="csi">Free — lets it guess</option>
+              </select>
+            </label>
+            <label class="hint-control" id="hint-control">
+              Scene hint
+              <input
+                id="hint"
+                type="text"
+                maxlength="200"
+                placeholder="auto-filled from the downscaled image"
+              />
+            </label>
+            <label class="intensity-control">
+              <span>Intensity <output id="intensity-value">75</output></span>
+              <input id="intensity" type="range" min="0" max="100" step="5" value="75" />
+              <small>Scales the pre-sharpen and the diffusion steps, just like on the Enhance page.</small>
+            </label>
+            <button id="enhance-button" type="button" disabled>Run round-trip</button>
+            <button id="reset-button" type="button" disabled>Start over</button>
+          </div>
+          <p class="status" id="status" role="status">Waiting for a full-size image.</p>
+        </div>
+
+        <div class="panel result-panel">
+          <h2>2. Wipe against the original</h2>
+          <div class="comparison" id="comparison">
+            <div class="empty-state" id="empty-state">
+              <span aria-hidden="true">▧</span>
+              <p>The round-trip result will appear here.</p>
+            </div>
+            <img id="original-image" alt="Untouched original image" hidden />
+            <img id="enhanced-image" alt="Model rebuild from the downscaled input" hidden />
+            <div class="busy-state" id="busy-state" hidden>
+              <span class="busy-spinner" aria-hidden="true"></span>
+              <p>Regenerating detail…</p>
+              <small>This can take up to a minute.</small>
+            </div>
+            <div class="slider" id="slider" hidden>
+              <span></span>
+            </div>
+            <span class="compare-tag tag-original" id="tag-original" hidden>Original</span>
+            <span class="compare-tag tag-enhanced" id="tag-enhanced" hidden>Round-trip</span>
+          </div>
+          <div class="result-meta" id="result-meta" hidden>
+            <span id="model-input-size"></span>
+            <span id="output-size"></span>
+            <span id="processing-time"></span>
+            <span
+              id="fidelity"
+              title="PSNR between the untouched original and the model's rebuild, sampled at 512 px wide. Higher is closer."
+            ></span>
+          </div>
+          <a id="download-link" class="download" hidden download>Download round-trip PNG</a>
+        </div>
+      </section>
+
+      <footer>
+        <p>
+          <strong>Reality check:</strong> the model only ever sees the downscaled image, and the
+          generative pass repaints texture rather than recovering it. The fidelity number is
+          pixel-level agreement at 512 px — a good-looking result can still score modestly, and a
+          very high score usually means the model barely changed anything.
+        </p>
+      </footer>
+    </main>
+    <script type="module" src="/static/roundtrip.js"></script>
+  </body>
+</html>

@@ -15,6 +15,13 @@
   box-sizing: border-box;
 }
 
+/* The hidden attribute must win over component display rules: author
+   display declarations (e.g. .busy-state { display: grid }) would
+   otherwise override the UA's [hidden] { display: none }. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -29,6 +36,35 @@ body {
   width: min(1180px, calc(100% - 32px));
   margin: 0 auto;
   padding: 48px 0 32px;
+}
+
+/* Cross-page navigation (Enhance ↔ Round-trip check), shared by both pages. */
+.page-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+
+.page-nav a {
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.page-nav a:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.page-nav a[aria-current="page"] {
+  border-color: var(--accent);
+  background: rgba(53, 208, 186, 0.12);
+  color: var(--accent);
 }
 
 .hero {
@@ -131,6 +167,21 @@ h2 {
 .dropzone small {
   max-width: 300px;
   line-height: 1.5;
+}
+
+.dropzone-preview {
+  max-width: 100%;
+  max-height: 204px;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+/* With a preview loaded, the placeholder text steps aside; the box stays
+   clickable (it is the file-input label), so clicking the image swaps it. */
+.dropzone.has-preview span,
+.dropzone.has-preview strong,
+.dropzone.has-preview small {
+  display: none;
 }
 
 .controls {
@@ -296,6 +347,82 @@ button:disabled {
   text-align: center;
 }
 
+/* Busy overlay while the generative pass runs: spinner + a slow light
+   sweep across the checkerboard, so "the system is working" is visible
+   in the box people are actually watching. */
+.busy-state {
+  grid-area: 1 / 1;
+  place-self: stretch;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  background: rgba(7, 16, 24, 0.55);
+  text-align: center;
+}
+
+.busy-state p {
+  margin: 0;
+  font-weight: 700;
+}
+
+.busy-state small {
+  color: var(--muted);
+}
+
+.busy-spinner {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 3px solid rgba(53, 208, 186, 0.18);
+  border-top-color: var(--accent);
+  animation: busy-spin 0.9s linear infinite;
+}
+
+.comparison.busy::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 35%,
+    rgba(53, 208, 186, 0.1) 50%,
+    transparent 65%
+  );
+  background-size: 220% 100%;
+  animation: busy-sweep 2.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes busy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes busy-sweep {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .comparison.busy::after {
+    animation: none;
+  }
+  .busy-spinner {
+    animation: busy-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes busy-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+}
+
 .empty-state span {
   color: var(--accent);
   font-size: 3rem;
@@ -326,6 +453,31 @@ button:disabled {
   background: var(--accent);
   transform: translate(-50%, -50%);
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+
+/* Corner labels for the round-trip wipe: which side is ground truth and
+   which side is the model's rebuild. pointer-events: none keeps drags
+   working anywhere in the comparison box. */
+.compare-tag {
+  position: absolute;
+  top: 10px;
+  z-index: 2;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(7, 16, 24, 0.72);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.tag-original {
+  left: 10px;
+}
+
+.tag-enhanced {
+  right: 10px;
 }
 
 .result-meta {

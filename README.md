@@ -256,7 +256,7 @@ src/csai/server.py          FastAPI server, ONNX pre-pass, pipeline
 src/csai/diffbir.py         Client/lifecycle for the external DiffBIR worker
 src/csai/diffbir_worker.py  Persistent DiffBIR worker (runs under its venv)
 src/csai/scene_hint.py      CLIP zero-shot scene-hint tagger (in-project ONNX)
-static/                     Browser interface
+static/                     Browser interface (index.html, roundtrip.html)
 scripts/download_model.py   Model downloader with checksum verification
 scripts/setup_diffbir.py    One-command provisioner for the external DiffBIR install
 scripts/make_fixtures.py    Traffic-camera fixture generator (Wikimedia + external)
@@ -274,7 +274,7 @@ tests/                      Pytest suite (hermetic; no model files or worker nee
 - `main` is ahead of `origin/main`
   (`git@github.com:blekinge/csAI.git`) and has **never been pushed** — push
   only when explicitly asked.
-- **36 tests pass** in ~2 s: `uv run --extra gpu pytest tests/ -q`. The suite
+- **37 tests pass** in ~2 s: `uv run --extra gpu pytest tests/ -q`. The suite
   is hermetic: `tests/test_server.py` covers the API, `generative_params`
   and the scene-hint wiring (worker stubbed); `tests/test_diffbir.py` covers
   the worker client lifecycle, the idle-unload regression and the recovery

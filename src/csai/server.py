@@ -212,24 +212,35 @@ def health() -> dict[str, str]:
     }
 
 
-def generative_params(intensity: int, style: str) -> dict[str, object]:
+def generative_params(intensity: int, style: str, hint: str = "") -> dict[str, object]:
     """Map the intensity slider onto DiffBIR's sampling knobs.
 
     faithful stays on the conditioned start point with a low cfg so the
-    cleaner's image seeds sampling; csi starts from noise with a higher cfg,
-    where the diffusion prior is free to invent around the input.
+    cleaner's image seeds sampling and the anchor stays at full strength;
+    csi starts from noise with a higher cfg, and loosens the controlnet
+    anchor as intensity climbs — the diffusion prior repaints texture
+    (foliage, gravel, cloud) instead of sharpening the cleaner's blur.
+    A scene hint, when given, replaces the worker's default positive
+    prompt so the CLIP prior steers toward what is actually in the frame.
     """
+    params: dict[str, object] = {}
+    if hint.strip():
+        params["pos_prompt"] = hint.strip()
     if style == "csi":
-        return {
-            "start_point_type": "noise",
-            "sampler": "edm_dpm++_3m_sde",
-            "cfg_scale": 6.0 + intensity * 3 / 100,
-        }
-    return {
-        "start_point_type": "cond",
-        "sampler": "spaced",
-        "cfg_scale": 3.5 + intensity * 1.5 / 100,
-    }
+        params.update(
+            start_point_type="noise",
+            sampler="edm_dpm++_3m_sde",
+            cfg_scale=6.0 + intensity * 3 / 100,
+            strength=1.0 - intensity * 0.004,
+        )
+    else:
+        params.update(
+            start_point_type="cond",
+            sampler="spaced",
+            cfg_scale=3.5 + intensity * 1.5 / 100,
+            strength=1.0,
+        )
+    return params
 
 
 def wants_readout(mode: str, readout: bool) -> bool:
@@ -244,6 +255,7 @@ def _enhance_pipeline(
     mode: str,
     intensity: int,
     style: str,
+    hint: str,
     readout: bool,
 ) -> tuple[bytes, int, tuple[int, int], list[str]]:
     """The blocking enhancement pipeline: ONNX inference, the DiffBIR pass
@@ -272,7 +284,7 @@ def _enhance_pipeline(
     if mode == "text":
         enhanced = enhance_text(enhanced, intensity)
     elif mode == "generative":
-        params = generative_params(intensity, style)
+        params = generative_params(intensity, style, hint)
         try:
             enhanced = DIFFBIR.enhance(
                 enhanced,
@@ -299,6 +311,7 @@ async def enhance(
     mode: Annotated[str, Query(pattern="^(balanced|text|generative)$")] = "balanced",
     intensity: Annotated[int, Query(ge=0, le=100)] = 75,
     style: Annotated[str, Query(pattern="^(faithful|csi)$")] = "faithful",
+    hint: Annotated[str, Query(max_length=200)] = "",
     readout: Annotated[bool, Query()] = False,
 ) -> Response:
     if scale not in (2, 3, 4):
@@ -329,6 +342,7 @@ async def enhance(
         mode=mode,
         intensity=intensity,
         style=style,
+        hint=hint,
         readout=readout,
     )
 

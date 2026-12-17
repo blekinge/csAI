@@ -136,6 +136,7 @@ class Model:
         seed: int | None,
         pos_prompt: str | None,
         neg_prompt: str | None,
+        strength: float,
     ) -> Image.Image:
         self.ensure_loaded()
         with self.lock:
@@ -150,7 +151,7 @@ class Model:
                 samples = self.loop.pipeline.run(
                     lq[None],
                     steps,
-                    1.0,  # strength
+                    strength,  # controlnet scale: how hard the cleaner anchors sampling
                     True, 512, 256,  # cleaner: tiled, tile size, tile stride
                     True, 256,  # vae encoder: tiled, tile size (no stride)
                     True, 256,  # vae decoder: tiled, tile size (no stride)
@@ -213,6 +214,7 @@ class Handler(BaseHTTPRequestHandler):
                 seed=req.get("seed"),
                 pos_prompt=req.get("pos_prompt"),
                 neg_prompt=req.get("neg_prompt"),
+                strength=float(req.get("strength", 1.0)),
             )
             out = io.BytesIO()
             result.save(out, format="PNG")

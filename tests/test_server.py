@@ -43,6 +43,29 @@ def test_generative_params_switch_styles() -> None:
     assert faithful["cfg_scale"] < csi["cfg_scale"]
 
 
+def test_generative_intensity_loosens_the_anchor() -> None:
+    # faithful stays anchored at full controlnet strength; csi loosens it
+    # as intensity climbs, letting the prior repaint texture.
+    assert generative_params(0, "faithful")["strength"] == 1.0
+    assert generative_params(100, "faithful")["strength"] == 1.0
+    assert generative_params(0, "csi")["strength"] == 1.0
+    assert generative_params(100, "csi")["strength"] < 1.0
+
+
+def test_generative_scene_hint_becomes_positive_prompt() -> None:
+    assert generative_params(50, "csi", "trees and foliage")["pos_prompt"] == "trees and foliage"
+    assert "pos_prompt" not in generative_params(50, "csi", "   ")
+    assert "pos_prompt" not in generative_params(50, "faithful")
+
+
+def test_rejects_overlong_hint() -> None:
+    response = client.post(
+        f"/api/enhance?mode=generative&hint={'x' * 201}",
+        files={"file": ("test.png", make_image(), "image/png")},
+    )
+    assert response.status_code == 422
+
+
 def test_wants_readout_modes() -> None:
     # Text mode always reads; generative only when opted in; balanced never.
     assert wants_readout("text", False) is True

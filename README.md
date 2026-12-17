@@ -9,7 +9,7 @@ csAI is a local, CSI-inspired web app for enlarging low-resolution images with a
 - Local processing: images stay on your computer.
 - Drag-and-drop browser interface.
 - 2×, 3×, and 4× output scales.
-- Three enhancement modes: **Balanced** (faithful upscaling), **Text / plates (CSI)** — a sharpened, contrast-boosted pass that leans into the model's tendency to invent crisp glyph detail, for license plates and small text — and **Generative (DiffBIR)**, an optional diffusion refinement pass with an **Imagination** select (Faithful: refines what's there; Free: lets the model guess) and an opt-in OCR readout.
+- Three enhancement modes: **Balanced** (faithful upscaling), **Text / plates (CSI)** — a sharpened, contrast-boosted pass that leans into the model's tendency to invent crisp glyph detail, for license plates and small text — and **Generative (DiffBIR)**, an optional diffusion refinement pass with an **Imagination** select (Faithful: refines what's there; Free: lets the model guess), a **Scene hint** text box that tells the diffusion prior what is actually in the frame, and an opt-in OCR readout.
 - An **Intensity** slider (0–100): higher settings pre-sharpen harder, run extra generative feedback passes through the GAN, and push the post-processing further. At 60+ the model re-interprets its own output; at 90+ the guesswork doubles.
 - Interactive before/after comparison slider.
 - Real-ESRGAN general-purpose super-resolution through ONNX Runtime.
@@ -252,10 +252,23 @@ The faithful/CSI switch fell out of the flags:
 ### In the app
 
 The same switch is a UI mode: **Generative (DiffBIR)** with an **Imagination**
-select — **Faithful — refines what's there** vs **Free — lets it guess** — and
-a **Read text out (OCR)** checkbox (text mode's readout, folded in here as an
-option since a generative pass may resolve a plate worth reading). The server
-spawns a persistent worker
+select — **Faithful — refines what's there** vs **Free — lets it guess** — a
+**Scene hint** text box, and a **Read text out (OCR)** checkbox (text mode's
+readout, folded in here as an option since a generative pass may resolve a
+plate worth reading).
+
+The scene hint matters more than it looks: the worker's default positive
+prompt is plate-oriented ("crisp legible characters…"), so on a landscape
+frame the CLIP prior has nothing to steer toward and foliage stays a blur.
+Telling it "trees and foliage, countryside road" gives the prior something
+to paint. In Free mode the **Intensity** slider also loosens the ControlNet
+anchor on the cleaner's image (control scale 1.0 → 0.6 across the range):
+the cleaner still fixes the layout, but high-frequency texture — leaves,
+gravel, cloud — is the diffusion prior's to invent rather than the blur's
+to sharpen. Faithful mode keeps the anchor at full strength; that is what
+"faithful" means.
+
+The server spawns a persistent worker
 (`src/csai/diffbir_worker.py`) under DiffBIR's own venv on the first
 generative request; it preloads the model in the background (so the VRAM
 claim shows up in nvidia-smi immediately), answers on 127.0.0.1, and

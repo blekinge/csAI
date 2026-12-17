@@ -55,6 +55,15 @@
               <input id="readout-toggle" type="checkbox" checked />
               Read text out (OCR)
             </label>
+            <label class="hint-control" id="hint-control" hidden>
+              Scene hint
+              <input
+                id="hint"
+                type="text"
+                maxlength="200"
+                placeholder="e.g. trees and foliage, countryside road"
+              />
+            </label>
             <label class="intensity-control">
               <span>Intensity <output id="intensity-value">75</output></span>
               <input id="intensity" type="range" min="0" max="100" step="5" value="75" />

@@ -128,6 +128,8 @@ class DiffBirClient:
         start_point_type: str,
         sampler: str,
         seed: int | None = None,
+        strength: float = 1.0,
+        pos_prompt: str | None = None,
     ) -> Image.Image:
         if not available():
             raise DiffBirUnavailable(
@@ -146,6 +148,8 @@ class DiffBirClient:
                 "start_point_type": start_point_type,
                 "sampler": sampler,
                 "seed": seed,
+                "strength": strength,
+                "pos_prompt": pos_prompt,
             }
         ).encode()
         request = urllib.request.Request(

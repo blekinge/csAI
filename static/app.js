@@ -6,6 +6,8 @@ const styleControl = document.querySelector("#style-control");
 const styleInput = document.querySelector("#style");
 const readoutControl = document.querySelector("#readout-control");
 const readoutToggle = document.querySelector("#readout-toggle");
+const hintControl = document.querySelector("#hint-control");
+const hintInput = document.querySelector("#hint");
 const intensityInput = document.querySelector("#intensity");
 const intensityValue = document.querySelector("#intensity-value");
 const readout = document.querySelector("#readout");
@@ -113,6 +115,7 @@ async function enhanceImage() {
       style: styleInput.value,
       // Text mode always reads out; generative only when the box is ticked.
       readout: modeInput.value === "generative" && readoutToggle.checked,
+      hint: modeInput.value === "generative" ? hintInput.value : "",
     });
     const response = await fetch(`/api/enhance?${params.toString()}`, {
       method: "POST",
@@ -170,10 +173,12 @@ function splitFromPointer(event) {
 }
 
 function syncModeControls() {
-  // Imagination and the OCR readout only exist for the generative engine.
+  // Imagination, the OCR readout and the scene hint only exist for the
+  // generative engine.
   const generative = modeInput.value === "generative";
   styleControl.hidden = !generative;
   readoutControl.hidden = !generative;
+  hintControl.hidden = !generative;
 }
 modeInput.addEventListener("change", syncModeControls);
 syncModeControls();

@@ -9,9 +9,11 @@ csAI is a local, CSI-inspired web app for enlarging low-resolution images with a
 - Local processing: images stay on your computer.
 - Drag-and-drop browser interface.
 - 2×, 3×, and 4× output scales.
+- Two enhancement modes: **Balanced** (faithful upscaling) and **Text / plates (CSI)** — a sharpened, contrast-boosted pass that leans into the model's tendency to invent crisp glyph detail, for license plates and small text.
 - Interactive before/after comparison slider.
 - Real-ESRGAN general-purpose super-resolution through ONNX Runtime.
 - PNG download for every result.
+- Optional OCR text readout of the enhanced image (install the `ocr` extra).
 
 ## Requirements
 
@@ -57,6 +59,27 @@ uv run csai --port 8080
 
 The default model is a lightweight general-purpose model. It is a good starting point for photos and screenshots, but it can invent plausible texture where the source image contains no recoverable detail.
 
+### Text / plates (CSI) mode
+
+Text mode deliberately trades accuracy for legibility. It pre-sharpens the
+input before the model runs, then applies local contrast enhancement and two
+unsharp-mask passes to the output, pushing edges toward reading as crisp
+glyphs. This is the "magical CSI enhancement": plates and lettering often look
+far more readable than the source supports, and individual characters can be
+plausible guesses rather than the truth. Use it for curiosity and triage, not
+as evidence.
+
+To also get an OCR readout of what the enhancement resolved, install the
+optional extra:
+
+```bash
+uv sync --extra ocr
+```
+
+When `rapidocr-onnxruntime` is available, text mode returns the recognized
+lines in an `X-OCR-Text` response header, shown as a readout under the image.
+Without the extra everything still works; the readout is simply skipped.
+
 ## Model and license
 
 - Real-ESRGAN weights and architecture: BSD-3-Clause, copyright Xintao Wang and contributors.
@@ -74,8 +97,9 @@ uv run python scripts/benchmark.py       # measure how closely the output matche
 ```
 
 For every fixture it reports PSNR, SSIM and gradient correlation against the
-original scaled to the enhanced size, plus a plain Lanczos upscale as a
-baseline, and writes three-panel comparison images to `benchmarks/results/`.
+original scaled to the enhanced size for both enhancement modes, plus a plain
+Lanczos upscale as a baseline, and writes three-panel comparison images to
+`benchmarks/results/`.
 
 Note: `scripts/make_fixtures.py` reads from a personal camera directory and the
 fixtures are gitignored. The benchmark results directory is also gitignored.

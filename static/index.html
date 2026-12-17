@@ -36,6 +36,13 @@
                 <option value="4" selected>4×</option>
               </select>
             </label>
+            <label>
+              Mode
+              <select id="mode">
+                <option value="balanced" selected>Balanced</option>
+                <option value="text">Text / plates (CSI)</option>
+              </select>
+            </label>
             <button id="enhance-button" type="button" disabled>Enhance image</button>
             <button id="reset-button" type="button" disabled>Start over</button>
           </div>
@@ -60,6 +67,7 @@
             <span id="output-size"></span>
             <span id="processing-time"></span>
           </div>
+          <p class="readout" id="readout" hidden></p>
           <a id="download-link" class="download" hidden download>Download enhanced PNG</a>
         </div>
       </section>

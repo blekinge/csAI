@@ -1,13 +1,13 @@
 """Measure how closely the AI model regenerates the full-resolution original.
 
 For every fixture in tests/fixtures/camera the small copy is enhanced 4x with
-the Real-ESRGAN model. The enhanced result is compared against the original
-(resized to the enhanced output size) using PSNR, SSIM and gradient
-correlation. A plain Lanczos upscale of the small image is computed as a
-baseline, so the AI improvement is visible.
+the Real-ESRGAN model, once per enhancement mode. The enhanced result is
+compared against the original (resized to the enhanced output size) using
+PSNR, SSIM and gradient correlation. A plain Lanczos upscale of the small
+image is computed as a baseline, so the AI improvement is visible.
 
 Results are written to benchmarks/results/results.json together with a
-three-panel comparison image per fixture (lanczos | AI | reference).
+three-panel comparison image per fixture and mode (lanczos | AI | reference).
 """
 
 from __future__ import annotations
@@ -20,12 +20,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from csai.server import get_session, postprocess, preprocess
+from csai.server import enhance_text, get_session, postprocess, preprocess, sharpen_input
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_ROOT = PROJECT_ROOT / "tests" / "fixtures" / "camera"
 RESULTS_DIR = PROJECT_ROOT / "benchmarks" / "results"
 
+MODES = ("balanced", "text")
 MAX_PANEL_HEIGHT = 480
 
 
@@ -87,10 +88,14 @@ def gradient_correlation(reference: Image.Image, candidate: Image.Image) -> floa
     return dot / norm if norm else 0.0
 
 
-def enhance_small(small: Image.Image) -> Image.Image:
+def enhance_image(small: Image.Image, mode: str) -> Image.Image:
     session = get_session()
-    tensor = session.run(None, {"input": preprocess(small)})[0]
-    return postprocess(tensor)
+    model_input = sharpen_input(small) if mode == "text" else small
+    tensor = session.run(None, {"input": preprocess(model_input)})[0]
+    enhanced = postprocess(tensor)
+    if mode == "text":
+        enhanced = enhance_text(enhanced)
+    return enhanced
 
 
 def save_comparison(small: Image.Image, ai: Image.Image, reference: Image.Image, path: Path) -> None:
@@ -131,42 +136,50 @@ def main() -> None:
         with Image.open(fixture_dir / "small.jpg") as source:
             small = source.convert("RGB")
 
-        started = time.perf_counter()
-        enhanced = enhance_small(small)
-        elapsed_ms = round((time.perf_counter() - started) * 1000)
-
-        reference = original.resize(enhanced.size, Image.Resampling.LANCZOS)
-        ref_array = np.asarray(reference, dtype=np.float64)
-        ai_array = np.asarray(enhanced, dtype=np.float64)
-        lanczos = small.resize(enhanced.size, Image.Resampling.LANCZOS)
-        lanczos_array = np.asarray(lanczos, dtype=np.float64)
-
         entry = {
             "name": fixture_dir.name,
             "original_size": list(original.size),
             "small_size": list(small.size),
-            "enhanced_size": list(enhanced.size),
-            "processing_ms": elapsed_ms,
-            "ai": {
-                "psnr_db": round(psnr(ref_array, ai_array), 2),
-                "ssim": round(ssim(reference, enhanced), 4),
-                "gradient_correlation": round(gradient_correlation(reference, enhanced), 4),
-            },
-            "lanczos_baseline": {
-                "psnr_db": round(psnr(ref_array, lanczos_array), 2),
-                "ssim": round(ssim(reference, lanczos), 4),
-                "gradient_correlation": round(gradient_correlation(reference, lanczos), 4),
-            },
+            "modes": {},
         }
-        entries.append(entry)
 
-        save_comparison(small, enhanced, reference, RESULTS_DIR / f"{fixture_dir.name}_compare.png")
-        print(
-            f"{fixture_dir.name}: {small.size} -> {enhanced.size} in {elapsed_ms} ms | "
-            f"AI psnr={entry['ai']['psnr_db']} dB ssim={entry['ai']['ssim']} grad={entry['ai']['gradient_correlation']} | "
-            f"lanczos psnr={entry['lanczos_baseline']['psnr_db']} dB ssim={entry['lanczos_baseline']['ssim']} "
-            f"grad={entry['lanczos_baseline']['gradient_correlation']}"
-        )
+        lanczos = small.resize((small.width * 4, small.height * 4), Image.Resampling.LANCZOS)
+        ref_array_cache: dict[str, np.ndarray] = {}
+
+        for mode in MODES:
+            started = time.perf_counter()
+            enhanced = enhance_image(small, mode)
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+
+            reference = original.resize(enhanced.size, Image.Resampling.LANCZOS)
+            ref_array = np.asarray(reference, dtype=np.float64)
+            ai_array = np.asarray(enhanced, dtype=np.float64)
+            lanczos_array = np.asarray(lanczos, dtype=np.float64)
+            ref_array_cache[mode] = ref_array
+
+            entry["modes"][mode] = {
+                "enhanced_size": list(enhanced.size),
+                "processing_ms": elapsed_ms,
+                "ai": {
+                    "psnr_db": round(psnr(ref_array, ai_array), 2),
+                    "ssim": round(ssim(reference, enhanced), 4),
+                    "gradient_correlation": round(gradient_correlation(reference, enhanced), 4),
+                },
+                "lanczos_baseline": {
+                    "psnr_db": round(psnr(ref_array, lanczos_array), 2),
+                    "ssim": round(ssim(reference, lanczos), 4),
+                    "gradient_correlation": round(gradient_correlation(reference, lanczos), 4),
+                },
+            }
+
+            save_comparison(small, enhanced, reference, RESULTS_DIR / f"{fixture_dir.name}_{mode}_compare.png")
+            metrics = entry["modes"][mode]["ai"]
+            print(
+                f"{fixture_dir.name} [{mode}]: {enhanced.size} in {elapsed_ms} ms | "
+                f"psnr={metrics['psnr_db']} dB ssim={metrics['ssim']} grad={metrics['gradient_correlation']}"
+            )
+
+        entries.append(entry)
 
     payload = {"fixtures": entries}
     (RESULTS_DIR / "results.json").write_text(json.dumps(payload, indent=2) + "\n")

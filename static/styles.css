@@ -297,6 +297,18 @@ button:disabled {
   font-size: 0.8rem;
 }
 
+.readout {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--accent);
+  border-radius: 10px;
+  background: rgba(7, 16, 24, 0.6);
+  color: var(--text, #e8f1f5);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+
 .download {
   width: 100%;
   margin-top: 14px;

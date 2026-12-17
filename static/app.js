@@ -1,6 +1,8 @@
 const dropzone = document.querySelector("#dropzone");
 const fileInput = document.querySelector("#file-input");
 const scaleInput = document.querySelector("#scale");
+const modeInput = document.querySelector("#mode");
+const readout = document.querySelector("#readout");
 const enhanceButton = document.querySelector("#enhance-button");
 const resetButton = document.querySelector("#reset-button");
 const status = document.querySelector("#status");
@@ -42,6 +44,7 @@ function clearResults() {
   enhancedImage.hidden = true;
   slider.hidden = true;
   resultMeta.hidden = true;
+  readout.hidden = true;
   downloadLink.hidden = true;
   emptyState.hidden = false;
   updateSplit(50);
@@ -90,7 +93,11 @@ async function enhanceImage() {
   body.append("scale", scaleInput.value);
 
   try {
-    const response = await fetch(`/api/enhance?scale=${encodeURIComponent(scaleInput.value)}`, {
+    const params = new URLSearchParams({
+      scale: scaleInput.value,
+      mode: modeInput.value,
+    });
+    const response = await fetch(`/api/enhance?${params.toString()}`, {
       method: "POST",
       body,
     });
@@ -118,6 +125,15 @@ async function enhanceImage() {
     inputSize.textContent = `Input: ${response.headers.get("X-Input-Size") || "unknown"}`;
     outputSize.textContent = `Output: ${output || "unknown"}`;
     processingTime.textContent = elapsed ? `Processed in ${elapsed} ms` : "Processed";
+
+    const ocrText = response.headers.get("X-OCR-Text");
+    if (ocrText) {
+      readout.textContent = `Text readout: ${decodeURIComponent(ocrText)}`;
+      readout.hidden = false;
+    } else {
+      readout.hidden = true;
+    }
+
     downloadLink.href = enhancedUrl;
     downloadLink.download = `csai-enhanced-${scaleInput.value}x.png`;
     downloadLink.hidden = false;

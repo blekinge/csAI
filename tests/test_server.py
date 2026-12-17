@@ -54,3 +54,24 @@ def test_rejects_non_image() -> None:
         files={"file": ("test.txt", b"not an image", "text/plain")},
     )
     assert response.status_code == 400
+
+
+def test_text_mode_returns_png() -> None:
+    response = client.post(
+        "/api/enhance?scale=4&mode=text",
+        files={"file": ("test.png", make_image(), "image/png")},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["x-mode"] == "text"
+
+    with Image.open(io.BytesIO(response.content)) as result:
+        assert result.size == (128, 96)
+
+
+def test_rejects_unknown_mode() -> None:
+    response = client.post(
+        "/api/enhance?mode=magic",
+        files={"file": ("test.png", make_image(), "image/png")},
+    )
+    assert response.status_code == 422

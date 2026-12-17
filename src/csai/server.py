@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import io
+import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Annotated
 
@@ -13,7 +15,7 @@ import onnxruntime as ort
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageOps
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STATIC_DIR = PROJECT_ROOT / "static"
@@ -56,6 +58,63 @@ def postprocess(tensor: np.ndarray) -> Image.Image:
     return Image.fromarray(rgb)
 
 
+def sharpen_input(image: Image.Image) -> Image.Image:
+    """Give the model slightly crisper edges to work with before upscaling."""
+    return image.filter(ImageFilter.UnsharpMask(radius=1, percent=120, threshold=2))
+
+
+def enhance_text(image: Image.Image) -> Image.Image:
+    """CSI-style text/plate boost.
+
+    Leans into the super-resolution model's habit of inventing plausible
+    detail: sharpening plus local-contrast enhancement makes edges read as
+    crisp glyphs. The result can look very legible while still being a guess.
+    """
+    # Local contrast: push pixels away from a blurred version of themselves.
+    original = np.asarray(image, dtype=np.float32)
+    blurred = np.asarray(image.filter(ImageFilter.GaussianBlur(radius=4)), dtype=np.float32)
+    contrast = np.clip(original + 0.8 * (original - blurred), 0, 255).astype(np.uint8)
+    enhanced = Image.fromarray(contrast)
+
+    # Two sharpening passes with a gentle global contrast lift.
+    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=160, threshold=1))
+    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=1, percent=120, threshold=1))
+    return ImageEnhance.Contrast(enhanced).enhance(1.08)
+
+
+_ocr_engine: object | None = None
+_ocr_lock = threading.Lock()
+
+
+def get_ocr_engine() -> object | None:
+    """Return a RapidOCR engine when the optional `ocr` extra is installed."""
+    global _ocr_engine
+    if _ocr_engine is not None:
+        return _ocr_engine or None
+
+    with _ocr_lock:
+        if _ocr_engine is None:
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+
+                _ocr_engine = RapidOCR()
+            except ImportError:
+                _ocr_engine = False
+    return _ocr_engine or None
+
+
+def read_text(image: Image.Image) -> list[str]:
+    engine = get_ocr_engine()
+    if engine is None:
+        return []
+
+    rgb = np.asarray(image.convert("RGB"))
+    result, _ = engine(rgb[:, :, ::-1])
+    if not result:
+        return []
+    return [str(item[1]) for item in result]
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
@@ -73,6 +132,7 @@ def health() -> dict[str, str]:
 async def enhance(
     file: Annotated[UploadFile, File()],
     scale: Annotated[int, Query(ge=2, le=4)] = 4,
+    mode: Annotated[str, Query(pattern="^(balanced|text)$")] = "balanced",
 ) -> Response:
     if scale not in (2, 3, 4):
         raise HTTPException(status_code=400, detail="Scale must be 2, 3, or 4.")
@@ -97,8 +157,10 @@ async def enhance(
 
     session = get_session()
     started = time.perf_counter()
+
+    model_input = sharpen_input(image) if mode == "text" else image
     try:
-        tensor = session.run(None, {"input": preprocess(image)})[0]
+        tensor = session.run(None, {"input": preprocess(model_input)})[0]
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"AI enhancement failed: {exc}") from exc
 
@@ -109,20 +171,25 @@ async def enhance(
     else:
         enhanced = postprocess(tensor)
 
+    if mode == "text":
+        enhanced = enhance_text(enhanced)
+
+    readout = read_text(enhanced) if mode == "text" else []
+
     output = io.BytesIO()
     enhanced.save(output, format="PNG", optimize=True)
     elapsed_ms = round((time.perf_counter() - started) * 1000)
 
-    return Response(
-        content=output.getvalue(),
-        media_type="image/png",
-        headers={
-            "Content-Disposition": f'attachment; filename="csai-enhanced-{scale}x.png"',
-            "X-Processing-Time-Ms": str(elapsed_ms),
-            "X-Input-Size": f"{width}x{height}",
-            "X-Output-Size": f"{enhanced.width}x{enhanced.height}",
-        },
-    )
+    headers = {
+        "Content-Disposition": f'attachment; filename="csai-enhanced-{scale}x.png"',
+        "X-Processing-Time-Ms": str(elapsed_ms),
+        "X-Input-Size": f"{width}x{height}",
+        "X-Output-Size": f"{enhanced.width}x{enhanced.height}",
+        "X-Mode": mode,
+    }
+    if readout:
+        headers["X-OCR-Text"] = urllib.parse.quote(" | ".join(readout))
+    return Response(content=output.getvalue(), media_type="image/png", headers=headers)
 
 
 def main() -> None:

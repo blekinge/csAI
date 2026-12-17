@@ -154,9 +154,10 @@ DiffBIR (XPixelGroup, Apache-2.0; SD2.1-based, with officially tiled
 sampling) runs as a persistent worker outside this repo: the clone, its venv
 and ~6.4 GB of weights live under `~/.local/share/csai/diffbir` (override
 with `CSAI_DIFFBIR`). `scripts/setup_diffbir.py` provisions all of it in one
-idempotent run — a clone pinned to the commit the patches apply to, a uv
-venv (Python 3.12), the slim torch stack the worker imports, two small
-patches for modern torch, and checksum-verified weights.
+idempotent run — a clone checked out at the DiffBIR v2.1.0 release (the
+recorded SHA, so a moved tag cannot change what you get), a uv venv
+(Python 3.12), the slim torch stack the worker imports, two small patches
+for modern torch, and checksum-verified weights.
 
 The server spawns the worker (`src/csai/diffbir_worker.py`) under DiffBIR's
 own venv on the first enhancement request; it preloads the model in the
@@ -283,6 +284,12 @@ tests/                      Pytest suite (hermetic; no model files or worker nee
 
 ### The generative arc, newest first
 
+- **DiffBIR pinned to the v2.1.0 release**: `setup_diffbir.py` checks out
+  the recorded SHA of the `v2.1.0` tag — the release the DiffBIR_v2.1
+  weights belong to — instead of a bare `main` tip, so a moved or deleted
+  tag cannot change what a fresh install gets. The six commits between the
+  tag and the previous pin are README/training/tooling only; both patched
+  files are byte-identical at the two revisions.
 - **Self-contained GPU install**: the `gpu` extra pulls the CUDA 13 runtime
   and cuDNN 9 from PyPI (`nvidia-cuda-runtime`, `nvidia-cublas`,
   `nvidia-curand`, `nvidia-cudnn-cu13`) and `src/csai/cuda_libs.py`

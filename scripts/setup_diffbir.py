@@ -11,7 +11,8 @@ else $CSAI_DIFFBIR, else ~/.local/share/csai/diffbir.
 
 Steps (each one skips when already done):
 
-  1. clone    XPixelGroup/DiffBIR, pinned to the commit the patches apply to
+  1. clone    XPixelGroup/DiffBIR, checked out at the v2.1.0 release (the
+              recorded SHA, so a moved tag cannot change what you get)
   2. venv     uv when available (Python 3.12, as proven), else python -m venv
   3. deps     the slim torch stack the worker imports — captioner=none means
               no llava/transformers, and there is no gradio UI or training
@@ -41,10 +42,17 @@ from pathlib import Path
 from csai.diffbir import diffbir_dir
 
 REPO_URL = "https://github.com/XPixelGroup/DiffBIR.git"
-# The commit the two patches below were verified against (git rev-parse HEAD
-# of the known-good install). A newer DiffBIR may work, but the patches
-# check for exact context and will refuse to guess on drift.
-PINNED_COMMIT = "5c2d6c177c3f2965e6d33a32931248d242ef7b3d"
+# The v2.1.0 release — the one the DiffBIR_v2.1 weights below belong to.
+# Checkouts use the recorded SHA rather than the tag name, so a moved or
+# deleted tag cannot change what a fresh install gets; the idempotency check
+# and the patch guards all compare against this SHA. (The two patches were
+# originally verified against 5c2d6c1, main's HEAD at the time, six commits
+# ahead of the tag — that delta is README/training/tooling only, and both
+# patched files are byte-identical at the two revisions.) A newer DiffBIR
+# may work, but the patches check for exact context and will refuse to
+# guess on drift.
+PINNED_TAG = "v2.1.0"
+PINNED_COMMIT = "c084fc51611fc26ab1b187dd58267b92c5286e86"
 
 PYTHON_VERSION = "3.12"
 TORCH = "2.11.0+cu128"
@@ -155,7 +163,7 @@ def step_clone(repo: Path) -> None:
         return
     if shutil.which("git") is None:
         sys.exit("setup failed: git is required to clone DiffBIR")
-    print(f"[clone] {REPO_URL} -> {repo}")
+    print(f"[clone] {REPO_URL} @ {PINNED_TAG} ({PINNED_COMMIT[:7]}) -> {repo}")
     repo.parent.mkdir(parents=True, exist_ok=True)
     run(["git", "clone", REPO_URL, str(repo)])
     run(["git", "checkout", "--detach", PINNED_COMMIT], cwd=repo)

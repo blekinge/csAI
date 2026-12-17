@@ -12,7 +12,9 @@ else $CSAI_DIFFBIR, else ~/.local/share/csai/diffbir.
 Steps (each one skips when already done):
 
   1. clone    XPixelGroup/DiffBIR, checked out at the v2.1.0 release (the
-              recorded SHA, so a moved tag cannot change what you get)
+              recorded SHA, so a moved tag cannot change what you get);
+              an existing checkout that drifted from the pin is fetched
+              and moved back in place
   2. venv     uv when available (Python 3.12, as proven), else python -m venv
   3. deps     the slim torch stack the worker imports — captioner=none means
               no llava/transformers, and there is no gradio UI or training
@@ -21,7 +23,9 @@ Steps (each one skips when already done):
               SD checkpoint load (both required by torch >= 2.6)
   5. weights  DiffBIR_v2.1.pt, the Real-ESRGAN-degradation SwinIR cleaner
               and the SD2.1 zsnr base — checksum-verified, re-run resumes
-  6. verify   import check under the venv python
+  6. verify   import check under the venv python; DiffBIR's known import
+              notices (optional captioner deps, absent by design) are
+              labelled as expected instead of reading like failures
 
 GPU: when nvidia-smi is present the CUDA 12.8 torch wheels are installed;
 without it the CPU wheels are (smaller, but generative passes then take
@@ -147,20 +151,57 @@ def has_gpu() -> bool:
     return shutil.which("nvidia-smi") is not None
 
 
+def _head_commit(repo: Path) -> str:
+    """The checkout's commit; "" when the repo cannot answer (unborn HEAD, damage)."""
+    result = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _repair_clone(repo: Path) -> None:
+    """Move an existing checkout onto the pinned commit, in place.
+
+    Both patched files are identical at the pin and at the revisions
+    people actually have lying around (the old pin was six commits of
+    README/tooling ahead), so patches applied to a drifted checkout carry
+    across the move; the patch step re-verifies that right after.
+    Anything git refuses to move past is reported, never guessed at.
+    """
+    head = _head_commit(repo)
+    where = f"{head[:7]}" if head else "an unusable state"
+    print(f"[clone] checkout is at {where}, not the pinned {PINNED_COMMIT[:7]} "
+          f"({PINNED_TAG}) — repairing in place")
+    run(["git", "fetch", "--tags", "origin"], cwd=repo)
+    reachable = subprocess.run(
+        ["git", "cat-file", "-e", PINNED_COMMIT + "^{commit}"],
+        cwd=repo, capture_output=True,
+    ).returncode == 0
+    if not reachable:
+        sys.exit(f"setup failed: {PINNED_COMMIT[:7]} is not in this clone even after "
+                 f"fetching; remove {repo} and re-run for a fresh install")
+    try:
+        subprocess.run(["git", "checkout", "--detach", PINNED_COMMIT], cwd=repo, check=True)
+    except subprocess.CalledProcessError:
+        sys.exit(f"setup failed: could not check out {PINNED_COMMIT[:7]} — local "
+                 f"changes probably conflict with it. Remove {repo} and re-run for a "
+                 "fresh install, or resolve the changes by hand.")
+    print(f"[clone] repaired: now at {PINNED_COMMIT[:7]} ({PINNED_TAG})")
+
+
 def step_clone(repo: Path) -> None:
-    if (repo / "diffbir").is_dir():
-        if (repo / ".git").exists():
-            head = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
-            ).stdout.strip()
-            if head == PINNED_COMMIT:
-                print(f"[clone] already at {PINNED_COMMIT[:7]}")
-                return
-            print(f"[clone] warning: checkout is at {head[:7]}, not the pinned "
-                  f"{PINNED_COMMIT[:7]}; the patches may not apply")
-        else:
-            print("[clone] a DiffBIR tree is already here but is not a git clone; leaving it alone")
+    if (repo / ".git").exists():
+        if _head_commit(repo) == PINNED_COMMIT:
+            print(f"[clone] already at {PINNED_COMMIT[:7]} ({PINNED_TAG})")
+            return
+        _repair_clone(repo)
         return
+    if (repo / "diffbir").is_dir():
+        print("[clone] a DiffBIR tree is already here but is not a git clone; leaving it alone")
+        return
+    if repo.is_dir() and any(repo.iterdir()):
+        sys.exit(f"setup failed: {repo} exists but is neither a git clone nor a "
+                 "DiffBIR tree — remove it (or point --diffbir-dir elsewhere) and re-run")
     if shutil.which("git") is None:
         sys.exit("setup failed: git is required to clone DiffBIR")
     print(f"[clone] {REPO_URL} @ {PINNED_TAG} ({PINNED_COMMIT[:7]}) -> {repo}")
@@ -277,6 +318,24 @@ def step_weights(repo: Path, skip: bool) -> None:
         print(f"[weights] {name}: downloaded and verified")
 
 
+# DiffBIR prints a fixed set of notices while `diffbir.inference` imports:
+# an attention-mode line from model/config.py and, with the slim stack, the
+# optional captioner deps' import failures from utils/caption.py (llava/ram
+# need transformers, which captioner=none deliberately omits — the BID path
+# never captions; caption.py catches the failure and degrades on its own).
+# These are expected, not failures. Anything else the import prints is worth
+# showing raw.
+_EXPECTED_IMPORT_NOTICES = (
+    "use sdp attention",
+    "use xformers attention",
+    "both sdp attention",
+    "keep default attention",
+    "set attention mode",
+    "failed to import llava",
+    "failed to import ram",
+)
+
+
 def step_verify(repo: Path) -> None:
     python = venv_python(repo)
     probe = subprocess.run(
@@ -287,7 +346,21 @@ def step_verify(repo: Path) -> None:
     )
     if probe.returncode != 0:
         sys.exit(f"verify failed: {probe.stderr.strip()[-2000:]}")
-    print(f"[verify] {probe.stdout.strip()}")
+    notices: list[str] = []
+    for line in probe.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(_EXPECTED_IMPORT_NOTICES):
+            notices.append(stripped)
+        else:
+            print(f"[verify] {stripped}")
+    if notices:
+        print("[verify] DiffBIR's import notices, all expected — none is a failure "
+              "(the slim stack omits the optional llava/ram captioner deps, which "
+              "need transformers; the attention-mode lines are informational):")
+        for line in notices:
+            print(f"[verify]   · {line}")
     missing = [name for name in WEIGHTS if not (repo / "weights" / name).exists()]
     if missing:
         print(f"[verify] warning: weights missing: {', '.join(missing)}")

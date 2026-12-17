@@ -157,7 +157,11 @@ with `CSAI_DIFFBIR`). `scripts/setup_diffbir.py` provisions all of it in one
 idempotent run — a clone checked out at the DiffBIR v2.1.0 release (the
 recorded SHA, so a moved tag cannot change what you get), a uv venv
 (Python 3.12), the slim torch stack the worker imports, two small patches
-for modern torch, and checksum-verified weights.
+for modern torch, and checksum-verified weights. Re-runs are self-healing:
+a checkout that drifted from the pin is fetched and moved back in place,
+and the verify step labels DiffBIR's expected import notices (its optional
+llava/ram captioner deps are absent by design) so they don't read like
+failures.
 
 The server spawns the worker (`src/csai/diffbir_worker.py`) under DiffBIR's
 own venv on the first enhancement request; it preloads the model in the
@@ -284,6 +288,15 @@ tests/                      Pytest suite (hermetic; no model files or worker nee
 
 ### The generative arc, newest first
 
+- **DiffBIR setup self-heals on drift**: `setup_diffbir.py` used to warn
+  and continue when it met a checkout that was not at the pin; it now
+  fetches and moves such a checkout back to the recorded SHA in place
+  (both patched files are identical at the pin and at the old main tip,
+  so applied patches carry across), refuses unusable directory states
+  with clear guidance instead of warning around them, and labels the
+  verify step's expected llava/ram import notices — the slim stack
+  omits those captioner deps by design — so they no longer read like
+  failures.
 - **DiffBIR pinned to the v2.1.0 release**: `setup_diffbir.py` checks out
   the recorded SHA of the `v2.1.0` tag — the release the DiffBIR_v2.1
   weights belong to — instead of a bare `main` tip, so a moved or deleted

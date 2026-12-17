@@ -1,16 +1,12 @@
 """Create the benchmark fixtures used by scripts/benchmark.py.
 
-Two fixture sources live under tests/fixtures/ (both gitignored):
-
-* ``camera/`` — selected personal photos copied from the camera folder, each
-  with a small downscaled copy. Reviewed by a human before anything is
-  committed.
-* ``online/`` — text-rich test images downloaded from Wikimedia Commons
-  (license plates, signs, traffic-camera footage). Downloads are cached: an
-  existing ``original.jpg`` is never re-fetched, and every source's
-  title/URL/license/artist is recorded in ``online/sources.json`` for
-  attribution. Video sources are fetched in full, and a middle frame is
-  extracted with ffmpeg as the reference image.
+Fixtures live under ``tests/fixtures/online/`` (gitignored) and are
+traffic-camera footage frames — stills captured by highway/street CCTV and
+enforcement cameras (the CSI material), not photos of camera devices.
+Downloads are cached: an existing ``original.jpg`` is never re-fetched, and
+every source's title/URL/license/artist is recorded in
+``online/sources.json`` for attribution. Video sources are fetched in full,
+and a middle frame is extracted with ffmpeg as the reference image.
 
 Each fixture directory contains ``original.jpg`` (full resolution) and
 ``small.jpg`` (long edge downscaled, JPEG-compressed) so the benchmark can
@@ -20,7 +16,6 @@ compare an enhanced small copy against the original.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import time
 import urllib.error
@@ -31,65 +26,11 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-CAMERA_ROOT = Path("/home/aabl/Nextcloud/Asger/InstantUpload/Camera")
 FIXTURE_ROOT = PROJECT_ROOT / "tests" / "fixtures"
-CAMERA_FIXTURES = FIXTURE_ROOT / "camera"
 ONLINE_FIXTURES = FIXTURE_ROOT / "online"
 
-# (slug, source path relative to the camera root, description)
-SELECTED = [
-    ("2026-11-14_150855", "2026/11/IMG20261114150855.jpg", "brick hall interior"),
-    ("2026-11-14_144428", "2026/11/IMG20261114144428.jpg", "architectural model with text panel"),
-    ("2026-11-14_140201", "2026/11/IMG20261114140201.jpg", "botanical porcelain plates"),
-    ("2026-10-30_200958", "2026/10/IMG20261030200958.jpg", "night storefront with signs"),
-    ("2026-10-15_113327", "2026/10/IMG20261015113327.jpg", "miniature figures on shelves"),
-    ("2026-11-07_112247", "2026/11/IMG20261107112247.jpg", "plastic parts on a desk"),
-]
-
-# (slug, Wikimedia Commons file title, description)
+# (slug, Wikimedia Commons file title, description) — traffic camera views.
 ONLINE_SOURCES = [
-    (
-        "uk-plate-di5nty-scene",
-        "15 DI5NTY by Andrew Kirkpatrick (15460387655).jpg",
-        "UK plate 'DI5NTY' small in a dashcam-style scene",
-    ),
-    (
-        "is-plate-endurskodun",
-        "Iceland license plate Endurskoðun.jpg",
-        "Icelandic plate close-up with inspection sticker",
-    ),
-    (
-        "us-plate-north-carolina-1928",
-        "1928 North Carolina passenger license plate.jpg",
-        "Vintage 1928 North Carolina plate",
-    ),
-    (
-        "us-plate-nevada-1931",
-        "1931 Nevada passenger license plate.jpg",
-        "Rusted 1931 Nevada plate with high-contrast text",
-    ),
-    (
-        "id-plate-ertiga",
-        "New Indonesian License Plate for Cars.jpg",
-        "Indonesian plate with chrome ERTIGA lettering",
-    ),
-    (
-        "plate-wall",
-        "Number plates from around the world (14881799370).jpg",
-        "Wall of vintage number plates, dense small text",
-    ),
-    (
-        "sign-quadrilingual",
-        "Quadrilingual traffic sign.jpg",
-        "Traffic sign with text in four languages",
-    ),
-    (
-        "sign-monmouth-street",
-        "Street sign, Monmouth Street, Covent Garden 01.jpg",
-        "London street sign photographed in a scene",
-    ),
-    # Traffic camera *views* — frames captured by enforcement/monitoring
-    # cameras (the CSI material), not photos of camera devices.
     (
         "footage-ardot-tornado",
         "Trumann, Arkansa EF3 tornado on ARDOT highway camera.png",
@@ -186,21 +127,6 @@ def resolve_commons_file(title: str) -> dict:
     }
 
 
-def build_camera_fixture(slug: str, relative: str, description: str) -> None:
-    source_path = CAMERA_ROOT / relative
-    if not source_path.exists():
-        raise SystemExit(f"Missing source image: {source_path}")
-
-    target_dir = CAMERA_FIXTURES / slug
-    target_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source_path, target_dir / "original.jpg")
-
-    with Image.open(source_path) as source:
-        small = make_small(source)
-        small.save(target_dir / "small.jpg", format="JPEG", quality=SMALL_JPEG_QUALITY)
-        print(f"camera/{slug}: original {source.size} -> small {small.size}  ({description})")
-
-
 def extract_video_frame(video_path: Path, target: Path) -> None:
     """Extract the middle frame of a video into ``target`` (lossless PNG path)."""
     probe = subprocess.run(
@@ -269,11 +195,7 @@ def build_online_fixture(slug: str, title: str, description: str) -> dict:
 
 
 def main() -> None:
-    CAMERA_FIXTURES.mkdir(parents=True, exist_ok=True)
     ONLINE_FIXTURES.mkdir(parents=True, exist_ok=True)
-
-    for slug, relative, description in SELECTED:
-        build_camera_fixture(slug, relative, description)
 
     sources = []
     for slug, title, description in ONLINE_SOURCES:

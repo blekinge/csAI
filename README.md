@@ -138,31 +138,27 @@ Without the extra everything still works; the readout is simply skipped.
 
 ## Benchmarking
 
-A small benchmark compares the model's 4× reconstruction against full-resolution
-originals from two fixture sources:
+A small benchmark compares the model's 4× reconstruction against
+full-resolution traffic-camera footage frames:
 
 ```bash
-uv run python scripts/make_fixtures.py   # build fixtures (camera photos + Wikimedia text/footage images)
+uv run python scripts/make_fixtures.py   # build fixtures (Wikimedia traffic-camera footage)
 uv run python scripts/benchmark.py       # measure how closely the output matches the original
 ```
 
 Fixture sources under `tests/fixtures/`:
 
-- `camera/` — selected personal photos from a camera folder, each with a small
-  downscaled copy. Reviewed by a human before anything is committed.
-- `online/` — text-rich images downloaded from Wikimedia Commons (license
-  plates, traffic signs) and traffic-camera footage (highway/street CCTV views,
-  including a video whose middle frame is extracted with ffmpeg) with
-  per-image attribution in `online/sources.json`. Downloads are cached and
-  inbound only.
+- `online/` — traffic-camera footage frames downloaded from Wikimedia Commons
+  (highway/street CCTV views, including a video whose middle frame is
+  extracted with ffmpeg) with per-image attribution in `online/sources.json`.
+  Downloads are cached and inbound only.
 
 For every fixture it reports PSNR, SSIM and gradient correlation against the
 original scaled to the enhanced size for both enhancement modes, plus a plain
 Lanczos upscale as a baseline, and writes three-panel comparison images to
 `benchmarks/results/<source>/`.
 
-Note: the camera fixtures come from a personal camera directory and the
-fixtures plus results directories are gitignored.
+Note: the fixtures plus results directories are gitignored.
 
 To find text-heavy candidates among a large photo library, `scripts/find_text_images.py`
 runs RapidOCR over every JPEG in parallel and records the results as JSONL —

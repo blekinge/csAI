@@ -1,7 +1,7 @@
 """Measure how closely the AI model regenerates the full-resolution original.
 
-For every fixture in tests/fixtures/camera and tests/fixtures/online the small
-copy is enhanced 4x with the Real-ESRGAN model, once per enhancement mode.
+For every fixture in tests/fixtures/online the small copy is enhanced 4x
+with the Real-ESRGAN model, once per enhancement mode.
 The enhanced result is compared against the original (resized to the enhanced
 output size) using PSNR, SSIM and gradient correlation. A plain Lanczos
 upscale of the small image is computed as a baseline, so the AI improvement
@@ -26,7 +26,7 @@ from csai.server import enhance_text, get_session, postprocess, preprocess, shar
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_ROOT = PROJECT_ROOT / "tests" / "fixtures"
-FIXTURE_SOURCES = ("camera", "online")
+FIXTURE_SOURCES = ("online",)
 RESULTS_DIR = PROJECT_ROOT / "benchmarks" / "results"
 
 MODES = ("balanced", "text")

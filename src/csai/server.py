@@ -13,9 +13,12 @@ from typing import Annotated
 import numpy as np
 import onnxruntime as ort
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+from .diffbir import DiffBirClient, DiffBirUnavailable
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STATIC_DIR = PROJECT_ROOT / "static"
@@ -28,6 +31,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 _session: ort.InferenceSession | None = None
 _session_lock = __import__("threading").Lock()
+DIFFBIR = DiffBirClient()
 
 
 def get_session() -> ort.InferenceSession:
@@ -204,15 +208,91 @@ def health() -> dict[str, str]:
     return {
         "status": "ok",
         "model": "ready" if MODEL_PATH.exists() else "missing",
+        "diffbir": DIFFBIR.state(),
     }
+
+
+def generative_params(intensity: int, style: str) -> dict[str, object]:
+    """Map the intensity slider onto DiffBIR's sampling knobs.
+
+    faithful stays on the conditioned start point with a low cfg so the
+    cleaner's image seeds sampling; csi starts from noise with a higher cfg,
+    where the diffusion prior is free to invent around the input.
+    """
+    if style == "csi":
+        return {
+            "start_point_type": "noise",
+            "sampler": "edm_dpm++_3m_sde",
+            "cfg_scale": 6.0 + intensity * 3 / 100,
+        }
+    return {
+        "start_point_type": "cond",
+        "sampler": "spaced",
+        "cfg_scale": 3.5 + intensity * 1.5 / 100,
+    }
+
+
+def _enhance_pipeline(
+    image: Image.Image,
+    *,
+    scale: int,
+    mode: str,
+    intensity: int,
+    style: str,
+) -> tuple[bytes, int, tuple[int, int], list[str]]:
+    """The blocking enhancement pipeline: ONNX inference, the DiffBIR pass
+    (when generative), OCR readout and PNG encoding. Runs in a worker thread
+    so the event loop stays responsive while a refinement is in flight."""
+    session = get_session()
+    started = time.perf_counter()
+
+    model_input = sharpen_input(image, intensity) if mode in ("text", "generative") else image
+    try:
+        if mode == "generative":
+            # The DiffBIR pass below is the generative step; feeding the GAN's
+            # own output back in as well would just double the invention.
+            enhanced = run_model(session, model_input)
+        else:
+            # High intensities feed the GAN's own output back in for extra
+            # generative passes before the final upscale.
+            enhanced = run_model_with_feedback(session, model_input, gan_feedback_passes(intensity))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"AI enhancement failed: {exc}") from exc
+
+    if scale != 4:
+        target_size = (enhanced.width * scale // 4, enhanced.height * scale // 4)
+        enhanced = enhanced.resize(target_size, Image.Resampling.LANCZOS)
+
+    if mode == "text":
+        enhanced = enhance_text(enhanced, intensity)
+    elif mode == "generative":
+        params = generative_params(intensity, style)
+        try:
+            enhanced = DIFFBIR.enhance(
+                enhanced,
+                steps=10 + int(intensity * 0.15),
+                seed=42,
+                **params,
+            )
+        except DiffBirUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+    else:
+        enhanced = enhance_balanced(enhanced, intensity)
+
+    readout = read_text(enhanced) if mode == "text" else []
+    output = io.BytesIO()
+    enhanced.save(output, format="PNG", optimize=True)
+    elapsed_ms = round((time.perf_counter() - started) * 1000)
+    return output.getvalue(), elapsed_ms, (enhanced.width, enhanced.height), readout
 
 
 @app.post("/api/enhance")
 async def enhance(
     file: Annotated[UploadFile, File()],
     scale: Annotated[int, Query(ge=2, le=4)] = 4,
-    mode: Annotated[str, Query(pattern="^(balanced|text)$")] = "balanced",
+    mode: Annotated[str, Query(pattern="^(balanced|text|generative)$")] = "balanced",
     intensity: Annotated[int, Query(ge=0, le=100)] = 75,
+    style: Annotated[str, Query(pattern="^(faithful|csi)$")] = "faithful",
 ) -> Response:
     if scale not in (2, 3, 4):
         raise HTTPException(status_code=400, detail="Scale must be 2, 3, or 4.")
@@ -235,43 +315,22 @@ async def enhance(
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not read the image: {exc}") from exc
 
-    session = get_session()
-    started = time.perf_counter()
-
-    model_input = sharpen_input(image, intensity) if mode == "text" else image
-    try:
-        # High intensities feed the GAN's own output back in for extra
-        # generative passes before the final upscale.
-        enhanced = run_model_with_feedback(session, model_input, gan_feedback_passes(intensity))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"AI enhancement failed: {exc}") from exc
-
-    if scale != 4:
-        target_size = (enhanced.width * scale // 4, enhanced.height * scale // 4)
-        enhanced = enhanced.resize(target_size, Image.Resampling.LANCZOS)
-
-    if mode == "text":
-        enhanced = enhance_text(enhanced, intensity)
-    else:
-        enhanced = enhance_balanced(enhanced, intensity)
-
-    readout = read_text(enhanced) if mode == "text" else []
-
-    output = io.BytesIO()
-    enhanced.save(output, format="PNG", optimize=True)
-    elapsed_ms = round((time.perf_counter() - started) * 1000)
+    png, elapsed_ms, (out_width, out_height), readout = await run_in_threadpool(
+        _enhance_pipeline, image, scale=scale, mode=mode, intensity=intensity, style=style
+    )
 
     headers = {
         "Content-Disposition": f'attachment; filename="csai-enhanced-{scale}x.png"',
         "X-Processing-Time-Ms": str(elapsed_ms),
         "X-Input-Size": f"{width}x{height}",
-        "X-Output-Size": f"{enhanced.width}x{enhanced.height}",
+        "X-Output-Size": f"{out_width}x{out_height}",
         "X-Mode": mode,
+        "X-Style": style if mode == "generative" else "",
         "X-Intensity": str(intensity),
     }
     if readout:
         headers["X-OCR-Text"] = urllib.parse.quote(" | ".join(readout))
-    return Response(content=output.getvalue(), media_type="image/png", headers=headers)
+    return Response(content=png, media_type="image/png", headers=headers)
 
 
 def main() -> None:

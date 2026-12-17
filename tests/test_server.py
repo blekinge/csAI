@@ -3,7 +3,13 @@ import io
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from csai.server import app, enhance_text, gan_feedback_passes, sharpen_input
+from csai.server import (
+    app,
+    enhance_text,
+    gan_feedback_passes,
+    generative_params,
+    sharpen_input,
+)
 
 client = TestClient(app)
 
@@ -19,6 +25,31 @@ def test_health_reports_model() -> None:
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_health_reports_diffbir_state(monkeypatch) -> None:
+    monkeypatch.setenv("CSAI_DIFFBIR", "/nonexistent-diffbir")
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["diffbir"] == "disabled"
+
+
+def test_generative_params_switch_styles() -> None:
+    faithful = generative_params(50, "faithful")
+    csi = generative_params(50, "csi")
+    assert faithful["start_point_type"] == "cond"
+    assert csi["start_point_type"] == "noise"
+    assert faithful["cfg_scale"] < csi["cfg_scale"]
+
+
+def test_generative_mode_without_diffbir_returns_503(monkeypatch) -> None:
+    monkeypatch.setenv("CSAI_DIFFBIR", "/nonexistent-diffbir")
+    response = client.post(
+        "/api/enhance?scale=4&mode=generative",
+        files={"file": ("plate.png", make_image(), "image/png")},
+    )
+    assert response.status_code == 503
+    assert "DiffBIR" in response.json()["detail"]
 
 
 def test_index_is_served() -> None:

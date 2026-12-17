@@ -241,10 +241,30 @@ The faithful/CSI switch fell out of the flags:
   unconditioned areas; around a plate crop it invents document pages. The
   gag, made real: same input, fabricated content.
 
+### In the app
+
+The same switch is a UI mode: **Generative (DiffBIR)** with a **Faithful /
+CSI — lets it guess** style select. The server spawns a persistent worker
+(`src/csai/diffbir_worker.py`) under DiffBIR's own venv on the first
+generative request; it preloads the model in the background (so the VRAM
+claim shows up in nvidia-smi immediately), answers on 127.0.0.1, and
+releases VRAM after `CSAI_DIFFBIR_IDLE_UNLOAD` seconds of no requests
+(default 180, so a capped basalt gets the whole card back while the app is
+not asking for generative passes). Without a DiffBIR setup on the machine
+the mode reports 503 and everything else is untouched.
+
+Measured through the app on the same machine: ~49 s for the first plate
+crop including the model load, ~38 s warm, peak ~15.2 of 16.3 GiB next to
+the capped basalt. The faithful style keeps "YZ 78 901" intact and crisp;
+the CSI style keeps the characters and fabricates document text around
+them — the post-mortem's gag, now a dropdown.
+
 ## Project layout
 
 ```text
 src/csai/server.py          FastAPI server and ONNX inference
+src/csai/diffbir.py         Client/lifecycle for the external DiffBIR worker
+src/csai/diffbir_worker.py  Persistent DiffBIR worker (runs under its venv)
 static/                     Browser interface
 scripts/download_model.py   Model downloader with checksum verification
 scripts/make_fixtures.py    Benchmark fixture generator (camera + Wikimedia text images)

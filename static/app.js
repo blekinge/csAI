@@ -2,6 +2,8 @@ const dropzone = document.querySelector("#dropzone");
 const fileInput = document.querySelector("#file-input");
 const scaleInput = document.querySelector("#scale");
 const modeInput = document.querySelector("#mode");
+const styleControl = document.querySelector("#style-control");
+const styleInput = document.querySelector("#style");
 const intensityInput = document.querySelector("#intensity");
 const intensityValue = document.querySelector("#intensity-value");
 const readout = document.querySelector("#readout");
@@ -90,9 +92,11 @@ async function enhanceImage() {
   resetButton.disabled = true;
   const intensity = Number(intensityInput.value);
   setStatus(
-    intensity >= 60
-      ? "Enhancing with the local AI model — high intensity adds generative feedback passes…"
-      : "Enhancing image with the local AI model…"
+    modeInput.value === "generative"
+      ? "Refining with the generative model — the first run loads it and can take a minute…"
+      : intensity >= 60
+        ? "Enhancing with the local AI model — high intensity adds generative feedback passes…"
+        : "Enhancing image with the local AI model…"
   );
 
   const body = new FormData();
@@ -104,6 +108,7 @@ async function enhanceImage() {
       scale: scaleInput.value,
       mode: modeInput.value,
       intensity: intensityInput.value,
+      style: styleInput.value,
     });
     const response = await fetch(`/api/enhance?${params.toString()}`, {
       method: "POST",
@@ -159,6 +164,12 @@ function splitFromPointer(event) {
   const rect = comparison.getBoundingClientRect();
   updateSplit(((event.clientX - rect.left) / rect.width) * 100);
 }
+
+function syncStyleVisibility() {
+  styleControl.hidden = modeInput.value !== "generative";
+}
+modeInput.addEventListener("change", syncStyleVisibility);
+syncStyleVisibility();
 
 dropzone.addEventListener("click", () => fileInput.click());
 dropzone.addEventListener("keydown", (event) => {

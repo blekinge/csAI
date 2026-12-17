@@ -7,4 +7,6 @@ uv.lock
 
 # Benchmark fixtures contain personal camera images; review before committing.
 tests/fixtures/camera/
+tests/fixtures/online/
 benchmarks/results/
+benchmarks/text_scan.jsonl

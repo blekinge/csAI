@@ -89,28 +89,46 @@ Without the extra everything still works; the readout is simply skipped.
 ## Benchmarking
 
 A small benchmark compares the model's 4× reconstruction against full-resolution
-camera originals:
+originals from two fixture sources:
 
 ```bash
-uv run python scripts/make_fixtures.py   # build small test copies from a camera folder
+uv run python scripts/make_fixtures.py   # build fixtures (camera photos + Wikimedia text images)
 uv run python scripts/benchmark.py       # measure how closely the output matches the original
 ```
+
+Fixture sources under `tests/fixtures/`:
+
+- `camera/` — selected personal photos from a camera folder, each with a small
+  downscaled copy. Reviewed by a human before anything is committed.
+- `online/` — text-rich images downloaded from Wikimedia Commons (license
+  plates, traffic signs) with per-image attribution in `online/sources.json`.
+  Downloads are cached and inbound only.
 
 For every fixture it reports PSNR, SSIM and gradient correlation against the
 original scaled to the enhanced size for both enhancement modes, plus a plain
 Lanczos upscale as a baseline, and writes three-panel comparison images to
-`benchmarks/results/`.
+`benchmarks/results/<source>/`.
 
-Note: `scripts/make_fixtures.py` reads from a personal camera directory and the
-fixtures are gitignored. The benchmark results directory is also gitignored.
+Note: the camera fixtures come from a personal camera directory and the
+fixtures plus results directories are gitignored.
+
+To find text-heavy candidates among a large photo library, `scripts/find_text_images.py`
+runs RapidOCR over every JPEG in parallel and records the results as JSONL —
+entirely on-device, with no network access:
+
+```bash
+uv sync --extra ocr
+uv run python scripts/find_text_images.py --workers 8   # writes benchmarks/text_scan.jsonl
+```
 
 ## Project layout
 
 ```text
-src/csai/server.py       FastAPI server and ONNX inference
-static/                  Browser interface
-scripts/download_model.py Model downloader with checksum verification
-scripts/make_fixtures.py Benchmark fixture generator (personal camera images)
-scripts/benchmark.py     Regeneration-quality benchmark
-models/                  Downloaded model files (ignored by git)
+src/csai/server.py          FastAPI server and ONNX inference
+static/                     Browser interface
+scripts/download_model.py   Model downloader with checksum verification
+scripts/make_fixtures.py    Benchmark fixture generator (camera + Wikimedia text images)
+scripts/find_text_images.py Local parallel OCR scanner for finding text-heavy photos
+scripts/benchmark.py        Regeneration-quality benchmark
+models/                     Downloaded model files (ignored by git)
 ```

@@ -1,13 +1,15 @@
 """Measure how closely the AI model regenerates the full-resolution original.
 
-For every fixture in tests/fixtures/camera the small copy is enhanced 4x with
-the Real-ESRGAN model, once per enhancement mode. The enhanced result is
-compared against the original (resized to the enhanced output size) using
-PSNR, SSIM and gradient correlation. A plain Lanczos upscale of the small
-image is computed as a baseline, so the AI improvement is visible.
+For every fixture in tests/fixtures/camera and tests/fixtures/online the small
+copy is enhanced 4x with the Real-ESRGAN model, once per enhancement mode.
+The enhanced result is compared against the original (resized to the enhanced
+output size) using PSNR, SSIM and gradient correlation. A plain Lanczos
+upscale of the small image is computed as a baseline, so the AI improvement
+is visible.
 
 Results are written to benchmarks/results/results.json together with a
-three-panel comparison image per fixture and mode (lanczos | AI | reference).
+three-panel comparison image per fixture and mode (lanczos | AI | reference),
+stored under benchmarks/results/<source>/.
 """
 
 from __future__ import annotations
@@ -23,7 +25,8 @@ from PIL import Image, ImageOps
 from csai.server import enhance_text, get_session, postprocess, preprocess, sharpen_input
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-FIXTURE_ROOT = PROJECT_ROOT / "tests" / "fixtures" / "camera"
+FIXTURE_ROOT = PROJECT_ROOT / "tests" / "fixtures"
+FIXTURE_SOURCES = ("camera", "online")
 RESULTS_DIR = PROJECT_ROOT / "benchmarks" / "results"
 
 MODES = ("balanced", "text")
@@ -121,65 +124,71 @@ def save_comparison(small: Image.Image, ai: Image.Image, reference: Image.Image,
 
 
 def main() -> None:
-    if not FIXTURE_ROOT.exists():
-        raise SystemExit(f"No fixtures found in {FIXTURE_ROOT}. Run scripts/make_fixtures.py first.")
+    sources = [name for name in FIXTURE_SOURCES if (FIXTURE_ROOT / name).exists()]
+    if not sources:
+        raise SystemExit(
+            f"No fixtures found in {FIXTURE_ROOT}. Run scripts/make_fixtures.py first."
+        )
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     entries = []
 
-    for fixture_dir in sorted(FIXTURE_ROOT.iterdir()):
-        if not (fixture_dir / "small.jpg").exists():
-            continue
+    for source in sources:
+        out_dir = RESULTS_DIR / source
+        out_dir.mkdir(parents=True, exist_ok=True)
 
-        with Image.open(fixture_dir / "original.jpg") as source:
-            original = ImageOps.exif_transpose(source).convert("RGB")
-        with Image.open(fixture_dir / "small.jpg") as source:
-            small = source.convert("RGB")
+        for fixture_dir in sorted((FIXTURE_ROOT / source).iterdir()):
+            if not (fixture_dir / "small.jpg").exists():
+                continue
 
-        entry = {
-            "name": fixture_dir.name,
-            "original_size": list(original.size),
-            "small_size": list(small.size),
-            "modes": {},
-        }
+            with Image.open(fixture_dir / "original.jpg") as src:
+                original = ImageOps.exif_transpose(src).convert("RGB")
+            with Image.open(fixture_dir / "small.jpg") as src:
+                small = src.convert("RGB")
 
-        lanczos = small.resize((small.width * 4, small.height * 4), Image.Resampling.LANCZOS)
-        ref_array_cache: dict[str, np.ndarray] = {}
-
-        for mode in MODES:
-            started = time.perf_counter()
-            enhanced = enhance_image(small, mode)
-            elapsed_ms = round((time.perf_counter() - started) * 1000)
-
-            reference = original.resize(enhanced.size, Image.Resampling.LANCZOS)
-            ref_array = np.asarray(reference, dtype=np.float64)
-            ai_array = np.asarray(enhanced, dtype=np.float64)
-            lanczos_array = np.asarray(lanczos, dtype=np.float64)
-            ref_array_cache[mode] = ref_array
-
-            entry["modes"][mode] = {
-                "enhanced_size": list(enhanced.size),
-                "processing_ms": elapsed_ms,
-                "ai": {
-                    "psnr_db": round(psnr(ref_array, ai_array), 2),
-                    "ssim": round(ssim(reference, enhanced), 4),
-                    "gradient_correlation": round(gradient_correlation(reference, enhanced), 4),
-                },
-                "lanczos_baseline": {
-                    "psnr_db": round(psnr(ref_array, lanczos_array), 2),
-                    "ssim": round(ssim(reference, lanczos), 4),
-                    "gradient_correlation": round(gradient_correlation(reference, lanczos), 4),
-                },
+            entry = {
+                "name": fixture_dir.name,
+                "source": source,
+                "original_size": list(original.size),
+                "small_size": list(small.size),
+                "modes": {},
             }
 
-            save_comparison(small, enhanced, reference, RESULTS_DIR / f"{fixture_dir.name}_{mode}_compare.png")
-            metrics = entry["modes"][mode]["ai"]
-            print(
-                f"{fixture_dir.name} [{mode}]: {enhanced.size} in {elapsed_ms} ms | "
-                f"psnr={metrics['psnr_db']} dB ssim={metrics['ssim']} grad={metrics['gradient_correlation']}"
-            )
+            lanczos = small.resize((small.width * 4, small.height * 4), Image.Resampling.LANCZOS)
 
-        entries.append(entry)
+            for mode in MODES:
+                started = time.perf_counter()
+                enhanced = enhance_image(small, mode)
+                elapsed_ms = round((time.perf_counter() - started) * 1000)
+
+                reference = original.resize(enhanced.size, Image.Resampling.LANCZOS)
+                ref_array = np.asarray(reference, dtype=np.float64)
+                ai_array = np.asarray(enhanced, dtype=np.float64)
+                lanczos_array = np.asarray(lanczos, dtype=np.float64)
+
+                entry["modes"][mode] = {
+                    "enhanced_size": list(enhanced.size),
+                    "processing_ms": elapsed_ms,
+                    "ai": {
+                        "psnr_db": round(psnr(ref_array, ai_array), 2),
+                        "ssim": round(ssim(reference, enhanced), 4),
+                        "gradient_correlation": round(gradient_correlation(reference, enhanced), 4),
+                    },
+                    "lanczos_baseline": {
+                        "psnr_db": round(psnr(ref_array, lanczos_array), 2),
+                        "ssim": round(ssim(reference, lanczos), 4),
+                        "gradient_correlation": round(gradient_correlation(reference, lanczos), 4),
+                    },
+                }
+
+                save_comparison(small, enhanced, reference, out_dir / f"{fixture_dir.name}_{mode}_compare.png")
+                metrics = entry["modes"][mode]["ai"]
+                print(
+                    f"{source}/{fixture_dir.name} [{mode}]: {enhanced.size} in {elapsed_ms} ms | "
+                    f"psnr={metrics['psnr_db']} dB ssim={metrics['ssim']} grad={metrics['gradient_correlation']}"
+                )
+
+            entries.append(entry)
 
     payload = {"fixtures": entries}
     (RESULTS_DIR / "results.json").write_text(json.dumps(payload, indent=2) + "\n")

@@ -1,20 +1,37 @@
-"""Create the camera-image benchmark fixtures used by scripts/benchmark.py.
+"""Create the benchmark fixtures used by scripts/benchmark.py.
 
-Copies the selected full-resolution originals into the project and creates a
-small, basic downscaled copy of each. The selected images are reviewed by a
-human before anything is committed; the fixture directory is gitignored.
+Two fixture sources live under tests/fixtures/ (both gitignored):
+
+* ``camera/`` — selected personal photos copied from the camera folder, each
+  with a small downscaled copy. Reviewed by a human before anything is
+  committed.
+* ``online/`` — text-rich test images downloaded from Wikimedia Commons
+  (license plates, signs). Downloads are cached: an existing ``original.jpg``
+  is never re-fetched, and every source's title/URL/license/artist is recorded
+  in ``online/sources.json`` for attribution.
+
+Each fixture directory contains ``original.jpg`` (full resolution) and
+``small.jpg`` (long edge downscaled, JPEG-compressed) so the benchmark can
+compare an enhanced small copy against the original.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from PIL import Image, ImageOps
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CAMERA_ROOT = Path("/home/aabl/Nextcloud/Asger/InstantUpload/Camera")
-FIXTURE_ROOT = PROJECT_ROOT / "tests" / "fixtures" / "camera"
+FIXTURE_ROOT = PROJECT_ROOT / "tests" / "fixtures"
+CAMERA_FIXTURES = FIXTURE_ROOT / "camera"
+ONLINE_FIXTURES = FIXTURE_ROOT / "online"
 
 # (slug, source path relative to the camera root, description)
 SELECTED = [
@@ -26,8 +43,55 @@ SELECTED = [
     ("2026-11-07_112247", "2026/11/IMG20261107112247.jpg", "plastic parts on a desk"),
 ]
 
+# (slug, Wikimedia Commons file title, description)
+ONLINE_SOURCES = [
+    (
+        "uk-plate-di5nty-scene",
+        "15 DI5NTY by Andrew Kirkpatrick (15460387655).jpg",
+        "UK plate 'DI5NTY' small in a dashcam-style scene",
+    ),
+    (
+        "is-plate-endurskodun",
+        "Iceland license plate Endurskoðun.jpg",
+        "Icelandic plate close-up with inspection sticker",
+    ),
+    (
+        "us-plate-north-carolina-1928",
+        "1928 North Carolina passenger license plate.jpg",
+        "Vintage 1928 North Carolina plate",
+    ),
+    (
+        "us-plate-nevada-1931",
+        "1931 Nevada passenger license plate.jpg",
+        "Rusted 1931 Nevada plate with high-contrast text",
+    ),
+    (
+        "id-plate-ertiga",
+        "New Indonesian License Plate for Cars.jpg",
+        "Indonesian plate with chrome ERTIGA lettering",
+    ),
+    (
+        "plate-wall",
+        "Number plates from around the world (14881799370).jpg",
+        "Wall of vintage number plates, dense small text",
+    ),
+    (
+        "sign-quadrilingual",
+        "Quadrilingual traffic sign.jpg",
+        "Traffic sign with text in four languages",
+    ),
+    (
+        "sign-monmouth-street",
+        "Street sign, Monmouth Street, Covent Garden 01.jpg",
+        "London street sign photographed in a scene",
+    ),
+]
+
 SMALL_LONG_EDGE = 160
 SMALL_JPEG_QUALITY = 75
+
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+USER_AGENT = "csAI-fixtures/0.1 (local benchmark fixtures, inbound downloads only)"
 
 
 def make_small(source: Image.Image) -> Image.Image:
@@ -36,22 +100,119 @@ def make_small(source: Image.Image) -> Image.Image:
     return image
 
 
-def main() -> None:
-    for slug, relative, description in SELECTED:
-        source_path = CAMERA_ROOT / relative
-        if not source_path.exists():
-            raise SystemExit(f"Missing source image: {source_path}")
+def fetch(url: str, timeout: int = 60, retries: int = 4) -> bytes:
+    """GET with retry/backoff; Wikimedia rate-limits rapid bursts."""
+    for attempt in range(retries):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 503) and attempt < retries - 1:
+                wait = 5 * (attempt + 1)
+                print(f"    HTTP {exc.code}, retrying in {wait}s…")
+                time.sleep(wait)
+                continue
+            raise
+    raise RuntimeError(f"unreachable: {url}")
 
-        target_dir = FIXTURE_ROOT / slug
+
+def resolve_commons_file(title: str) -> dict:
+    """Return imageinfo (url, license, artist) for a Commons file title."""
+    params = urllib.parse.urlencode(
+        {
+            "action": "query",
+            "titles": f"File:{title}",
+            "prop": "imageinfo",
+            "iiprop": "url|size|extmetadata",
+            "format": "json",
+        }
+    )
+    data = json.loads(fetch(f"{COMMONS_API}?{params}", timeout=30))
+    pages = data["query"]["pages"]
+    page = next(iter(pages.values()))
+    info = (page.get("imageinfo") or [None])[0]
+    if not info:
+        raise SystemExit(f"Commons has no such file: File:{title}")
+    meta = info.get("extmetadata", {})
+    return {
+        "title": f"File:{title}",
+        "url": info["url"],
+        "license": meta.get("LicenseShortName", {}).get("value", "unknown"),
+        "artist": meta.get("Artist", {}).get("value", "unknown"),
+        "size": f"{info.get('width')}x{info.get('height')}",
+    }
+
+
+def build_camera_fixture(slug: str, relative: str, description: str) -> None:
+    source_path = CAMERA_ROOT / relative
+    if not source_path.exists():
+        raise SystemExit(f"Missing source image: {source_path}")
+
+    target_dir = CAMERA_FIXTURES / slug
+    target_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source_path, target_dir / "original.jpg")
+
+    with Image.open(source_path) as source:
+        small = make_small(source)
+        small.save(target_dir / "small.jpg", format="JPEG", quality=SMALL_JPEG_QUALITY)
+        print(f"camera/{slug}: original {source.size} -> small {small.size}  ({description})")
+
+
+def build_online_fixture(slug: str, title: str, description: str) -> dict:
+    target_dir = ONLINE_FIXTURES / slug
+    original_path = target_dir / "original.jpg"
+
+    if original_path.exists() and original_path.stat().st_size > 0:
+        with Image.open(original_path) as source:
+            size = source.size
+        print(f"online/{slug}: cached original {size}  ({description})")
+    else:
+        info = resolve_commons_file(title)
         target_dir.mkdir(parents=True, exist_ok=True)
+        original_path.write_bytes(fetch(info["url"]))
+        time.sleep(3)  # be polite to Wikimedia between downloads
+        size = (int(info["size"].split("x")[0]), int(info["size"].split("x")[1]))
 
-        # Keep the full-resolution original byte-for-byte.
-        shutil.copyfile(source_path, target_dir / "original.jpg")
-
-        with Image.open(source_path) as source:
+        with Image.open(original_path) as source:
             small = make_small(source)
             small.save(target_dir / "small.jpg", format="JPEG", quality=SMALL_JPEG_QUALITY)
-            print(f"{slug}: original {source.size} -> small {small.size}  ({description})")
+        print(f"online/{slug}: downloaded {size[0]}x{size[1]} -> small {small.size}  ({description})")
+        info["slug"] = slug
+        info["description"] = description
+        return info
+
+    # Refresh the small copy even when the original was cached.
+    with Image.open(original_path) as source:
+        small = make_small(source)
+        small.save(target_dir / "small.jpg", format="JPEG", quality=SMALL_JPEG_QUALITY)
+    return {}
+
+
+def main() -> None:
+    CAMERA_FIXTURES.mkdir(parents=True, exist_ok=True)
+    ONLINE_FIXTURES.mkdir(parents=True, exist_ok=True)
+
+    for slug, relative, description in SELECTED:
+        build_camera_fixture(slug, relative, description)
+
+    sources = []
+    for slug, title, description in ONLINE_SOURCES:
+        info = build_online_fixture(slug, title, description)
+        if info:
+            sources.append(info)
+
+    if sources:
+        sources_path = ONLINE_FIXTURES / "sources.json"
+        existing = []
+        if sources_path.exists():
+            existing = json.loads(sources_path.read_text())
+        by_slug = {entry["slug"]: entry for entry in existing}
+        for entry in sources:
+            by_slug[entry["slug"]] = entry
+        sources_path.write_text(
+            json.dumps([by_slug[s] for s, _, _ in ONLINE_SOURCES if s in by_slug], indent=2) + "\n"
+        )
 
     print(f"Fixtures written to {FIXTURE_ROOT}")
 

@@ -180,7 +180,37 @@ function syncModeControls() {
   readoutControl.hidden = !generative;
   hintControl.hidden = !generative;
 }
-modeInput.addEventListener("change", syncModeControls);
+
+function setIntensity(value) {
+  intensityInput.value = value;
+  intensityValue.textContent = value;
+}
+
+// Entering generative mode presets the combination that resolved the
+// ama-tornado foliage — Free imagination at full intensity — so the only
+// choices left are the image and the scene hint. The settings you had for
+// balanced/text are remembered and restored when you leave, so the shared
+// intensity slider never leaks generative aggression into the other modes.
+let preGenerative = null;
+const intensityHint = document.querySelector("#intensity-hint");
+const defaultIntensityHint = intensityHint.textContent;
+
+modeInput.addEventListener("change", () => {
+  if (modeInput.value === "generative") {
+    preGenerative = { style: styleInput.value, intensity: intensityInput.value };
+    styleInput.value = "csi";
+    setIntensity(100);
+    intensityHint.textContent =
+      "Here this loosens the cleaner's anchor and raises cfg: 100 lets the prior repaint texture; lower it to stay closer to the input.";
+  } else {
+    if (preGenerative) {
+      styleInput.value = preGenerative.style;
+      setIntensity(preGenerative.intensity);
+    }
+    intensityHint.textContent = defaultIntensityHint;
+  }
+  syncModeControls();
+});
 syncModeControls();
 
 dropzone.addEventListener("click", () => fileInput.click());

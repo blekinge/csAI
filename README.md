@@ -255,7 +255,11 @@ The same switch is a UI mode: **Generative (DiffBIR)** with an **Imagination**
 select — **Faithful — refines what's there** vs **Free — lets it guess** — a
 **Scene hint** text box, and a **Read text out (OCR)** checkbox (text mode's
 readout, folded in here as an option since a generative pass may resolve a
-plate worth reading).
+plate worth reading). Switching to the mode presets **Free at intensity 100**
+— the combination that resolved the ama-tornado foliage in testing — so the
+only choices left are the image and the hint; the settings you had for
+balanced/text are remembered and restored when you leave, and the intensity
+hint text adapts to the mode.
 
 The scene hint matters more than it looks: the worker's default positive
 prompt is plate-oriented ("crisp legible characters…"), so on a landscape

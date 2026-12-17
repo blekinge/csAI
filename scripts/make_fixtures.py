@@ -1,12 +1,19 @@
 """Create the traffic-camera fixtures used to validate the pipeline.
 
-Fixtures live under ``tests/fixtures/online/`` (gitignored) and are
-traffic-camera footage frames — stills captured by highway/street CCTV and
-enforcement cameras (the CSI material), not photos of camera devices.
-Downloads are cached: an existing ``original.jpg`` is never re-fetched, and
-every source's title/URL/license/artist is recorded in
-``online/sources.json`` for attribution. Video sources are fetched in full,
-and a middle frame is extracted with ffmpeg as the reference image.
+Fixtures live under ``tests/fixtures/online/`` — mostly gitignored, except
+three public-domain frames (no people, no readable plates) whose directories
+ship to the repo — and are traffic-camera footage frames: stills captured by
+highway/street CCTV and enforcement cameras (the CSI material), not photos
+of camera devices, plus a few weather-genre traffic photos kept as
+degradation controls. Downloads are cached: an existing ``original.jpg`` is
+never re-fetched, and every source's title/URL/license/artist is recorded in
+a per-directory ``source.json``, so attribution travels with the image and
+cached rebuilds can reuse it without hitting the API. Video sources are
+fetched in full, and a middle frame is extracted with ffmpeg as the
+reference image.
+Sources outside Commons (personal blogs, Flickr) live in
+``EXTERNAL_SOURCES``; their licenses are recorded verbatim — some unknown —
+so they stay local test material and are never redistributed.
 
 Each fixture directory contains ``original.jpg`` (full resolution) and
 ``small.jpg`` (long edge downscaled, JPEG-compressed) — the small copy is
@@ -16,7 +23,9 @@ original.
 
 from __future__ import annotations
 
+import html
 import json
+import re
 import subprocess
 import time
 import urllib.error
@@ -46,6 +55,72 @@ ONLINE_SOURCES = [
         "footage-manhole-theft",
         "Traffic cameras capture the entire process of manhole cover theft.webm",
         "Street CCTV frame: manhole cover theft (frame extracted with ffmpeg)",
+    ),
+    (
+        "footage-flood-ridot",
+        "July 10, 2023 Rhode Island flooding traffic camera.png",
+        "Flooded underpass from a RIDOT traffic camera (rain on the lens)",
+    ),
+    (
+        "footage-night-intersection",
+        "Mackenzie Shirilla car.png",
+        "Night intersection from an ODOT road camera (timestamp overlay)",
+    ),
+    (
+        "footage-cosplayers-cctv",
+        "Deadlock cosplayers outside Valve.webm",
+        "City of Bellevue security camera: pedestrians at an intersection (middle frame via ffmpeg)",
+    ),
+    (
+        "footage-birmingham-tornado",
+        "2011 Birmingham tornado Traffic Camera still.jpg",
+        "Heavily degraded highway storm still (Birmingham, April 2011)",
+    ),
+    (
+        "footage-melbourne-peak",
+        "Peak hour traffic in melbourne.jpg",
+        "Peak-hour freeway congestion with roadworks, Melbourne (Commons photo, not a camera frame)",
+    ),
+    (
+        "footage-anawrahta-traffic",
+        "Anawrahta road traffic.jpg",
+        "Elevated view of dense Anawrahta Road traffic, Yangon (Commons photo, not a camera frame)",
+    ),
+    (
+        "footage-intersection-aerial",
+        "Intersection 4way overview.jpg",
+        "Overhead view of a four-way intersection with buses and pedestrians (Commons photo, not a camera frame)",
+    ),
+]
+
+# (slug, direct image URL, description, license, artist) — sources outside
+# Commons whose license cannot be resolved through the Commons API.
+# Provenance is recorded verbatim in each fixture's source.json;
+# unknown-license entries are local test material only and must never be
+# redistributed.
+EXTERNAL_SOURCES = [
+    (
+        "footage-winter-traffic",
+        "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2F2.bp.blogspot.com%2F-KSjG99TpWLQ%2FUryNiu7Y5QI%2FAAAAAAAAApI%2FRv1WIt10CrQ%2Fs1600%2FWinter%2BTraffic.jpg&f=1&nofb=1",
+        "Winter traffic in heavy snow (original: blogspot -KSjG99TpWLQ; direct blogspot access "
+        "blocked from this network, fetched via DDG image proxy; camera origin unverified)",
+        "unknown (personal blog; local test use only)",
+        "unknown (blogspot -KSjG99TpWLQ)",
+    ),
+    (
+        "footage-rainy-freeway-i5",
+        "https://live.staticflickr.com/8222/28249043333_3c0e256a00_b.jpg",
+        "Rainy I-5 traffic near Seattle (Flickr photo, not a camera frame)",
+        "CC BY-SA 2.0",
+        "SounderBruce (https://www.flickr.com/photos/sounderbruce/28249043333/)",
+    ),
+    (
+        "footage-city-traffic-pdp",
+        "https://www.publicdomainpictures.net/pictures/10000/velka/2178-1267098985cGp5.jpg",
+        "City Traffic: dense multi-lane urban arterial with taxis (publicdomainpictures.net photo, "
+        "not a camera frame; viewing page is Cloudflare-walled, image CDN is not)",
+        "CC0 1.0 (publicdomainpictures.net)",
+        "Scott Meltzer (https://www.publicdomainpictures.net/en/view-image.php?image=5605&picture=city-traffic)",
     ),
 ]
 
@@ -82,6 +157,12 @@ def fetch(url: str, timeout: int = 60, retries: int = 4) -> bytes:
                 continue
             raise
     raise RuntimeError(f"unreachable: {url}")
+
+
+def _plain_text(value: str) -> str:
+    """Collapse HTML-laden metadata; Commons Artist fields often carry tables."""
+    text = re.sub(r"<[^>]+>", " ", html.unescape(value))
+    return re.sub(r"\s+", " ", text).strip() or "unknown"
 
 
 def resolve_commons_file(title: str) -> dict:
@@ -123,7 +204,7 @@ def resolve_commons_file(title: str) -> dict:
         "url": url,
         "mime": mime,
         "license": meta.get("LicenseShortName", {}).get("value", "unknown"),
-        "artist": meta.get("Artist", {}).get("value", "unknown"),
+        "artist": _plain_text(meta.get("Artist", {}).get("value", "unknown")),
         "size": f"{width}x{height}",
     }
 
@@ -195,26 +276,63 @@ def build_online_fixture(slug: str, title: str, description: str) -> dict:
     return {}
 
 
+def build_external_fixture(
+    slug: str, url: str, description: str, license_: str, artist: str
+) -> dict:
+    """Fetch a direct-URL image and record its provenance verbatim."""
+    target_dir = ONLINE_FIXTURES / slug
+    original_path = target_dir / "original.jpg"
+
+    if original_path.exists() and original_path.stat().st_size > 0:
+        print(f"online/{slug}: cached original  ({description})")
+    else:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        original_path.write_bytes(fetch(url, timeout=120))
+        print(f"online/{slug}: downloaded  ({description})")
+
+    with Image.open(original_path) as source:
+        width, height = source.size
+        small = make_small(source)
+        small.save(target_dir / "small.jpg", format="JPEG", quality=SMALL_JPEG_QUALITY)
+    return {
+        "title": Path(urllib.parse.urlparse(url).path).name,
+        "url": url,
+        "mime": "image/jpeg",
+        "license": license_,
+        "artist": artist,
+        "size": f"{width}x{height}",
+        "slug": slug,
+        "description": description,
+    }
+
+
+def write_source_record(target_dir: Path, record: dict) -> None:
+    """Drop the attribution record next to the images it describes."""
+    (target_dir / "source.json").write_text(json.dumps(record, indent=2) + "\n")
+
+
+def read_source_record(target_dir: Path) -> dict | None:
+    """The fixture's own attribution record, for cached rebuilds."""
+    path = target_dir / "source.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    return None
+
+
 def main() -> None:
     ONLINE_FIXTURES.mkdir(parents=True, exist_ok=True)
 
-    sources = []
     for slug, title, description in ONLINE_SOURCES:
+        target_dir = ONLINE_FIXTURES / slug
         info = build_online_fixture(slug, title, description)
-        if info:
-            sources.append(info)
-
-    if sources:
-        sources_path = ONLINE_FIXTURES / "sources.json"
-        existing = []
-        if sources_path.exists():
-            existing = json.loads(sources_path.read_text())
-        by_slug = {entry["slug"]: entry for entry in existing}
-        for entry in sources:
-            by_slug[entry["slug"]] = entry
-        sources_path.write_text(
-            json.dumps([by_slug[s] for s, _, _ in ONLINE_SOURCES if s in by_slug], indent=2) + "\n"
-        )
+        # Cached builds return no fresh record; reuse the fixture's own.
+        record = info or read_source_record(target_dir)
+        if record:
+            write_source_record(target_dir, record)
+    for slug, url, description, license_, artist in EXTERNAL_SOURCES:
+        target_dir = ONLINE_FIXTURES / slug
+        record = build_external_fixture(slug, url, description, license_, artist)
+        write_source_record(target_dir, record)
 
     print(f"Fixtures written to {FIXTURE_ROOT}")
 

@@ -211,10 +211,20 @@ on the path, ONNX Runtime reports `CUDAExecutionProvider` as active.
 ## Fixtures
 
 `scripts/make_fixtures.py` builds the validation fixtures under
-`tests/fixtures/online/` (gitignored): traffic-camera footage frames from
+`tests/fixtures/online/`: traffic-camera footage frames from
 Wikimedia Commons — highway/street CCTV views and enforcement-camera stills,
-including a video whose middle frame is extracted with ffmpeg — with
-per-image attribution in `online/sources.json`. Downloads are cached and
+including a video whose middle frame is extracted with ffmpeg — plus a few
+external direct-URL sources (a personal-blog winter-traffic still, a
+CC BY-SA Flickr freeway photo) kept as degradation controls. Each fixture
+directory carries its own `source.json` (title, URL, license, artist), so
+attribution travels with the image. Three public-domain Commons frames with
+no people and no readable
+plates (`footage-ardot-tornado`, `footage-birmingham-tornado`,
+`footage-ama-tornado`) are committed — attribution included — so the
+project is accessible out of the box. Every other fixture (CCTV with
+identifiable people, unknown- or copyleft-licensed imagery) is local test
+material only and must never be redistributed; external licenses are
+recorded verbatim, including the unknown ones. Downloads are cached and
 inbound only. Each fixture directory holds `original.jpg` (full resolution)
 and `small.jpg` (long edge downscaled, JPEG-compressed — what gets uploaded,
 so an enhanced result can be compared against the original).
@@ -249,7 +259,7 @@ src/csai/scene_hint.py      CLIP zero-shot scene-hint tagger (in-project ONNX)
 static/                     Browser interface
 scripts/download_model.py   Model downloader with checksum verification
 scripts/setup_diffbir.py    One-command provisioner for the external DiffBIR install
-scripts/make_fixtures.py    Traffic-camera fixture generator (Wikimedia)
+scripts/make_fixtures.py    Traffic-camera fixture generator (Wikimedia + external)
 models/                     Downloaded model files (ignored by git)
 tests/                      Pytest suite (hermetic; no model files or worker needed)
 ```
@@ -337,7 +347,7 @@ cold (model load included), ~21–42 s warm.
 
 - **User validation of the ama-tornado frame** (blurry foliage). The
   fixtures are in place (`tests/fixtures/online/footage-ama-tornado/`,
-  gitignored: `original.jpg` 651×548, `small.jpg` 160×135 — what was
+  committed: `original.jpg` 651×548, `small.jpg` 160×135 — what was
   uploaded) and the CLIP tagger now auto-fills the hint (*"tornado, storm
   cloud, gravel road, highway, …"*), so the manual hint step is gone. A
   prior montage showed Free + hint + loosened anchor resolves
@@ -348,9 +358,9 @@ cold (model load included), ~21–42 s warm.
 
 - **Do not edit `~/.config/opencode/opencode.json`** — its vLLM discovery
   plugin stays enabled; csai sits on port 8300 to stay out of its way.
-- **Gitignored, keep out of the repo:** `tests/fixtures/online/`,
-  `tests/fixtures/camera/`, `models/`, personal photos. Preserve the Apache
-  LICENSE.
+- **Gitignored, keep out of the repo:** `tests/fixtures/camera/`, all but
+  the three committed PD frames under `tests/fixtures/online/`, `models/`,
+  personal photos. Preserve the Apache LICENSE.
 - **The worker's default positive prompt is plate-oriented**; on nature or
   landscape frames a Scene hint is needed, or the diffusion prior has
   nothing to paint and foliage stays a blur. Hints are auto-generated from

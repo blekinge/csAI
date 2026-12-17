@@ -6,5 +6,10 @@ models/
 uv.lock
 
 # Traffic-camera fixtures may contain personal imagery; review before committing.
+# Only the three Commons public-domain frames with no people and no readable
+# plates are safe to share; everything else under tests/fixtures/online/ stays local.
 tests/fixtures/camera/
-tests/fixtures/online/
+tests/fixtures/online/*
+!tests/fixtures/online/footage-ardot-tornado/
+!tests/fixtures/online/footage-birmingham-tornado/
+!tests/fixtures/online/footage-ama-tornado/

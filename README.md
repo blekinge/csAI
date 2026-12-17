@@ -303,3 +303,85 @@ scripts/diffbir_stage1.py   Real-ESRGAN pre-upscale feeding the DiffBIR pass
 scripts/diffbir_run.py      Harness for the external DiffBIR repo (VRAM peak too)
 models/                     Downloaded model files (ignored by git)
 ```
+
+## Current state (handoff — 2026-12-17)
+
+> A point-in-time snapshot for resuming work. A new session should read this
+> section and the rest of this README; the **DiffBIR postscript** and its
+> **In the app** subsection above explain the generative mode in detail.
+
+### Repo & tests
+
+- Working tree is clean. `main` is ahead of `origin/main`
+  (`git@github.com:blekinge/csAI.git`) and has **never been pushed** — push
+  only when explicitly asked. 17 commits ahead at the time of this handoff.
+- **22 tests pass** in ~1 s: `uv run --extra gpu --extra ocr pytest tests/ -q`.
+  `tests/test_server.py` covers the API and `generative_params`;
+  `tests/test_diffbir.py` covers the worker client lifecycle, including the
+  idle-unload regression.
+
+### The generative arc, newest first
+
+- `0ad2c77` switching to Generative presets **Free + intensity 100** (the
+  ama-tornado winner); balanced/text settings are remembered and restored on
+  leaving; the intensity hint text adapts per mode.
+- `61c51bc` **Scene hint** box (replaces the worker's plate-oriented default
+  prompt) and an **intensity-loosened ControlNet anchor** in Free mode
+  (1.0 → 0.6). Wired worker → client → server → UI.
+- `f444b83` fix: a generative request after the worker idle-unloaded hung for
+  the full 300 s load timeout and then 503'd, because `"unloaded"` was not
+  treated as servable. `_wait_ready` now accepts it; three regression tests.
+- `c6a4049` UI: Style renamed to **Imagination** (Faithful / Free — lets it
+  guess); the OCR readout folded into generative mode as a checkbox.
+- `adc27a8` default port 8000 → **8300** (OpenCode probes :8000 for a local
+  vLLM and spammed poll errors).
+- Earlier foundation: `6e935ec` DiffBIR mode + persistent worker, `b56786b`
+  experiment harness, `2ad2189` post-mortem, `628da5b` LD_LIBRARY_PATH docs.
+  Full history in `git log`.
+
+### Runbook (this machine: 16 GB RTX 5060 Ti, basalt + DiffBIR side by side)
+
+1. **basalt** (local model server, :8181) from
+   `~/Downloads/basalt-v0.8.0-linux-x64` with `basalt-config-capped.json`
+   (`expert-cache: 1600` ≈ 6.5 GiB) so ~8 GiB is left for DiffBIR. The
+   original `basalt-config.json` is never touched, and the user starts basalt.
+2. **csai server** (:8300):
+
+   ```bash
+   export LD_LIBRARY_PATH="$HOME/.local/share/strata/components/engine/0.1.83-linux-x86_64-cuda-cuda13:$HOME/.local/share/csai/cuda-libs"
+   uv run --extra gpu --extra ocr csai
+   ```
+
+3. **DiffBIR worker** (:8299) is spawned automatically on the first generative
+   request and idle-unloads after `CSAI_DIFFBIR_IDLE_UNLOAD` seconds (default
+   180). Clone/venv/weights live in `~/.local/share/csai/diffbir` (override
+   with `CSAI_DIFFBIR`).
+
+VRAM peaks ~15.2 of 16.3 GiB with both resident. Measured end-to-end: ~49 s
+cold (model load included), ~21–42 s warm.
+
+### Pending
+
+- **Validate generative mode on the ama-tornado frame** (blurry foliage). The
+  scene-hint + loosened-anchor knobs are implemented but not yet exercised by
+  the user. Fixture `tests/fixtures/online/footage-ama-tornado/` (gitignored):
+  `original.jpg` 651×548, `small.jpg` 160×135 (what was uploaded),
+  `csai-enhanced-4x.png` (an earlier 4× result). A hint that worked in testing:
+  *"trees and foliage, conifers, countryside road, stormy sky."* A prior
+  montage showed Free + hint + loosened anchor resolves conifer/treeline
+  texture while the layout stays anchored — but the **sign text is fabricated**
+  (plausible, not real). For reading plates, Text/faithful mode remains the
+  right tool.
+
+### Gotchas
+
+- **Do not edit `~/.config/opencode/opencode.json`** — its vLLM discovery
+  plugin stays enabled; csai sits on port 8300 to stay out of its way.
+- **Gitignored, keep out of the repo:** `tests/fixtures/online/`,
+  `benchmarks/results/`, personal camera photos. Preserve the Apache LICENSE.
+- **The worker's default positive prompt is plate-oriented**; on nature or
+  landscape frames a Scene hint is required, or the CLIP prior has nothing to
+  paint and foliage stays a blur.
+- **Traffic-camera fixtures must be camera frames, not photos of cameras.**
+- Generative mode fabricates text by design (the CSI gag) — results are
+  plausible estimates, never evidence.

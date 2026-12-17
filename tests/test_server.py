@@ -9,6 +9,7 @@ from csai.server import (
     gan_feedback_passes,
     generative_params,
     sharpen_input,
+    wants_readout,
 )
 
 client = TestClient(app)
@@ -40,6 +41,23 @@ def test_generative_params_switch_styles() -> None:
     assert faithful["start_point_type"] == "cond"
     assert csi["start_point_type"] == "noise"
     assert faithful["cfg_scale"] < csi["cfg_scale"]
+
+
+def test_wants_readout_modes() -> None:
+    # Text mode always reads; generative only when opted in; balanced never.
+    assert wants_readout("text", False) is True
+    assert wants_readout("generative", True) is True
+    assert wants_readout("generative", False) is False
+    assert wants_readout("balanced", True) is False
+
+
+def test_generative_readout_flag_accepted() -> None:
+    # The flag is validated even though generative itself needs DiffBIR.
+    response = client.post(
+        "/api/enhance?scale=2&mode=generative&readout=maybe",
+        files={"file": ("plate.png", make_image(), "image/png")},
+    )
+    assert response.status_code == 422
 
 
 def test_generative_mode_without_diffbir_returns_503(monkeypatch) -> None:

@@ -9,12 +9,12 @@ csAI is a local, CSI-inspired web app for enlarging low-resolution images with a
 - Local processing: images stay on your computer.
 - Drag-and-drop browser interface.
 - 2×, 3×, and 4× output scales.
-- Two enhancement modes: **Balanced** (faithful upscaling) and **Text / plates (CSI)** — a sharpened, contrast-boosted pass that leans into the model's tendency to invent crisp glyph detail, for license plates and small text.
+- Three enhancement modes: **Balanced** (faithful upscaling), **Text / plates (CSI)** — a sharpened, contrast-boosted pass that leans into the model's tendency to invent crisp glyph detail, for license plates and small text — and **Generative (DiffBIR)**, an optional diffusion refinement pass with an **Imagination** select (Faithful: refines what's there; Free: lets the model guess) and an opt-in OCR readout.
 - An **Intensity** slider (0–100): higher settings pre-sharpen harder, run extra generative feedback passes through the GAN, and push the post-processing further. At 60+ the model re-interprets its own output; at 90+ the guesswork doubles.
 - Interactive before/after comparison slider.
 - Real-ESRGAN general-purpose super-resolution through ONNX Runtime.
 - PNG download for every result.
-- Optional OCR text readout of the enhanced image (install the `ocr` extra).
+- Optional OCR text readout of the enhanced image (install the `ocr` extra): always on in text mode, opt-in for generative mode.
 
 ## Requirements
 
@@ -134,7 +134,9 @@ uv sync --extra ocr
 
 When `rapidocr-onnxruntime` is available, text mode returns the recognized
 lines in an `X-OCR-Text` response header, shown as a readout under the image.
-Without the extra everything still works; the readout is simply skipped.
+Generative mode reads out too when the **Read text out (OCR)** box is ticked
+(`readout=true` on the API). Without the extra everything still works; the
+readout is simply skipped.
 
 ## Model and license
 
@@ -249,8 +251,11 @@ The faithful/CSI switch fell out of the flags:
 
 ### In the app
 
-The same switch is a UI mode: **Generative (DiffBIR)** with a **Faithful /
-CSI — lets it guess** style select. The server spawns a persistent worker
+The same switch is a UI mode: **Generative (DiffBIR)** with an **Imagination**
+select — **Faithful — refines what's there** vs **Free — lets it guess** — and
+a **Read text out (OCR)** checkbox (text mode's readout, folded in here as an
+option since a generative pass may resolve a plate worth reading). The server
+spawns a persistent worker
 (`src/csai/diffbir_worker.py`) under DiffBIR's own venv on the first
 generative request; it preloads the model in the background (so the VRAM
 claim shows up in nvidia-smi immediately), answers on 127.0.0.1, and

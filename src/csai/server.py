@@ -232,6 +232,11 @@ def generative_params(intensity: int, style: str) -> dict[str, object]:
     }
 
 
+def wants_readout(mode: str, readout: bool) -> bool:
+    """Text mode always reads the result; generative reads when opted in."""
+    return mode == "text" or (mode == "generative" and readout)
+
+
 def _enhance_pipeline(
     image: Image.Image,
     *,
@@ -239,6 +244,7 @@ def _enhance_pipeline(
     mode: str,
     intensity: int,
     style: str,
+    readout: bool,
 ) -> tuple[bytes, int, tuple[int, int], list[str]]:
     """The blocking enhancement pipeline: ONNX inference, the DiffBIR pass
     (when generative), OCR readout and PNG encoding. Runs in a worker thread
@@ -279,11 +285,11 @@ def _enhance_pipeline(
     else:
         enhanced = enhance_balanced(enhanced, intensity)
 
-    readout = read_text(enhanced) if mode == "text" else []
+    text_readout = read_text(enhanced) if wants_readout(mode, readout) else []
     output = io.BytesIO()
     enhanced.save(output, format="PNG", optimize=True)
     elapsed_ms = round((time.perf_counter() - started) * 1000)
-    return output.getvalue(), elapsed_ms, (enhanced.width, enhanced.height), readout
+    return output.getvalue(), elapsed_ms, (enhanced.width, enhanced.height), text_readout
 
 
 @app.post("/api/enhance")
@@ -293,6 +299,7 @@ async def enhance(
     mode: Annotated[str, Query(pattern="^(balanced|text|generative)$")] = "balanced",
     intensity: Annotated[int, Query(ge=0, le=100)] = 75,
     style: Annotated[str, Query(pattern="^(faithful|csi)$")] = "faithful",
+    readout: Annotated[bool, Query()] = False,
 ) -> Response:
     if scale not in (2, 3, 4):
         raise HTTPException(status_code=400, detail="Scale must be 2, 3, or 4.")
@@ -315,8 +322,14 @@ async def enhance(
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not read the image: {exc}") from exc
 
-    png, elapsed_ms, (out_width, out_height), readout = await run_in_threadpool(
-        _enhance_pipeline, image, scale=scale, mode=mode, intensity=intensity, style=style
+    png, elapsed_ms, (out_width, out_height), ocr_lines = await run_in_threadpool(
+        _enhance_pipeline,
+        image,
+        scale=scale,
+        mode=mode,
+        intensity=intensity,
+        style=style,
+        readout=readout,
     )
 
     headers = {
@@ -328,8 +341,8 @@ async def enhance(
         "X-Style": style if mode == "generative" else "",
         "X-Intensity": str(intensity),
     }
-    if readout:
-        headers["X-OCR-Text"] = urllib.parse.quote(" | ".join(readout))
+    if ocr_lines:
+        headers["X-OCR-Text"] = urllib.parse.quote(" | ".join(ocr_lines))
     return Response(content=png, media_type="image/png", headers=headers)
 
 

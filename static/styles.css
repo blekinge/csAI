@@ -175,6 +175,20 @@ h2 {
   line-height: 1.4;
 }
 
+.controls label.readout-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  font-weight: 400;
+}
+
+.readout-control input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
 select,
 button,
 .download {

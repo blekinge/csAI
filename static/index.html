@@ -45,11 +45,15 @@
               </select>
             </label>
             <label id="style-control" hidden>
-              Style
+              Imagination
               <select id="style">
-                <option value="faithful" selected>Faithful</option>
-                <option value="csi">CSI — lets it guess</option>
+                <option value="faithful" selected>Faithful — refines what's there</option>
+                <option value="csi">Free — lets it guess</option>
               </select>
+            </label>
+            <label class="readout-control" id="readout-control" hidden>
+              <input id="readout-toggle" type="checkbox" checked />
+              Read text out (OCR)
             </label>
             <label class="intensity-control">
               <span>Intensity <output id="intensity-value">75</output></span>

@@ -9,7 +9,7 @@ csAI is a local, CSI-inspired web app for enlarging low-resolution images with a
 - Local processing: images stay on your computer.
 - Drag-and-drop browser interface.
 - 2×, 3×, and 4× output scales.
-- Three enhancement modes: **Balanced** (faithful upscaling), **Text / plates (CSI)** — a sharpened, contrast-boosted pass that leans into the model's tendency to invent crisp glyph detail, for license plates and small text — and **Generative (DiffBIR)**, an optional diffusion refinement pass with an **Imagination** select (Faithful: refines what's there; Free: lets the model guess), a **Scene hint** text box that tells the diffusion prior what is actually in the frame, and an opt-in OCR readout.
+- Three enhancement modes: **Balanced** (faithful upscaling), **Text / plates (CSI)** — a sharpened, contrast-boosted pass that leans into the model's tendency to invent crisp glyph detail, for license plates and small text — and **Generative (DiffBIR)**, an optional diffusion refinement pass with an **Imagination** select (Faithful: refines what's there; Free: lets the model guess), a **Scene hint** text box that tells the diffusion prior what is actually in the frame (auto-filled from the image by the local vision model when left empty), and an opt-in OCR readout.
 - An **Intensity** slider (0–100): higher settings pre-sharpen harder, run extra generative feedback passes through the GAN, and push the post-processing further. At 60+ the model re-interprets its own output; at 90+ the guesswork doubles.
 - Interactive before/after comparison slider.
 - Real-ESRGAN general-purpose super-resolution through ONNX Runtime.
@@ -225,9 +225,17 @@ GPU instead of being switched to and from.
 
 Everything DiffBIR-specific lives outside the repo: the clone, its venv and
 ~6.3 GB of weights under `~/.local/share/csai/diffbir` (override with
-`CSAI_DIFFBIR`). Two small patches are applied to the clone for a modern
-torch: `weights_only=False` on checkpoint loads, and one `torch.Tuple`
-annotation replaced by `tuple`.
+`CSAI_DIFFBIR`). `scripts/setup_diffbir.py` provisions all of it in one
+idempotent run — a clone pinned to the commit the patches apply to, a uv
+venv (Python 3.12), the slim torch stack the worker imports (no
+llava/gradio/training extras, since the captioner is off), the two small
+patches for modern torch (`weights_only=False` on checkpoint loads, and one
+`torch.Tuple` annotation replaced by `tuple`), and checksum-verified
+weights:
+
+```bash
+uv run python scripts/setup_diffbir.py
+```
 
 The experiment harness is three scripts:
 
@@ -265,8 +273,21 @@ The scene hint matters more than it looks: the worker's default positive
 prompt is plate-oriented ("crisp legible characters…"), so on a landscape
 frame the CLIP prior has nothing to steer toward and foliage stays a blur.
 Telling it "trees and foliage, countryside road" gives the prior something
-to paint. In Free mode the **Intensity** slider also loosens the ControlNet
-anchor on the cleaner's image (control scale 1.0 → 0.6 across the range):
+to paint. It no longer has to be typed by hand: with an empty hint box the
+app asks the local vision model — the same basalt server the LLM runs on,
+OpenAI-compatible, ~1 s per frame — to describe the image in 15 words or
+fewer and fills the box with the result before the slow pass commits, still
+editable. The server also generates one as a fallback when a generative
+request arrives with an empty hint, and reports the hint actually used in
+the `X-Scene-Hint` response header. Point it elsewhere with `CSAI_VLM_URL`
+(default `http://127.0.0.1:8181/v1`) and `CSAI_VLM_MODEL` (default: the
+server's first model); with no VLM reachable the hint stays empty and the
+worker's default prompt applies. Measured on the fixtures: the ama-tornado
+frame yields *"highway, grassy shoulder, dense green trees, overcast sky"*
+(next to the hand-tuned winner), and a plate crop comes back with the plate
+number read out. In Free mode the **Intensity** slider also loosens the
+ControlNet anchor on the cleaner's image (control scale 1.0 → 0.6 across
+the range):
 the cleaner still fixes the layout, but high-frequency texture — leaves,
 gravel, cloud — is the diffusion prior's to invent rather than the blur's
 to sharpen. Faithful mode keeps the anchor at full strength; that is what
@@ -293,8 +314,10 @@ them — the post-mortem's gag, now a dropdown.
 src/csai/server.py          FastAPI server and ONNX inference
 src/csai/diffbir.py         Client/lifecycle for the external DiffBIR worker
 src/csai/diffbir_worker.py  Persistent DiffBIR worker (runs under its venv)
+src/csai/scene_hint.py      VLM scene-hint generation via the local model server
 static/                     Browser interface
 scripts/download_model.py   Model downloader with checksum verification
+scripts/setup_diffbir.py    One-command provisioner for the external DiffBIR install
 scripts/make_fixtures.py    Benchmark fixture generator (camera + Wikimedia text images)
 scripts/find_text_images.py Local parallel OCR scanner for finding text-heavy photos
 scripts/benchmark.py        Regeneration-quality benchmark
@@ -312,16 +335,31 @@ models/                     Downloaded model files (ignored by git)
 
 ### Repo & tests
 
-- Working tree is clean. `main` is ahead of `origin/main`
+- Working tree clean. `main` is ahead of `origin/main`
   (`git@github.com:blekinge/csAI.git`) and has **never been pushed** — push
   only when explicitly asked. 17 commits ahead at the time of this handoff.
-- **22 tests pass** in ~1 s: `uv run --extra gpu --extra ocr pytest tests/ -q`.
-  `tests/test_server.py` covers the API and `generative_params`;
-  `tests/test_diffbir.py` covers the worker client lifecycle, including the
-  idle-unload regression.
+- **38 tests pass** in ~2.5 s: `uv run --extra gpu --extra ocr pytest tests/ -q`.
+  `tests/test_server.py` covers the API, `generative_params` and the
+  scene-hint wiring; `tests/test_diffbir.py` covers the worker client
+  lifecycle, including the idle-unload regression; `tests/test_scene_hint.py`
+  covers the VLM client (canned responses, no server needed).
 
 ### The generative arc, newest first
 
+- (uncommitted) **`scripts/setup_diffbir.py`**: one-command provisioner for
+  the external DiffBIR install — pinned clone (5c2d6c1), uv venv (3.12),
+  slim torch stack (2.11.0+cu128), both patches, checksum-verified weights.
+  Idempotent; `--diffbir-dir` / `--no-weights` supported. Validated both
+  against the known-good install and a from-scratch provision (the latter
+  caught a missing `pandas`: `diffbir/inference/__init__.py` imports every
+  loop eagerly). Weight download path exercised end-to-end on the 86 MB
+  cleaner; URLs come from the repo's own `pretrained_models.py`.
+- (uncommitted) **Auto scene hints**: `src/csai/scene_hint.py` asks the
+  local VLM (basalt :8181, OpenAI-compatible) for a ≤15-word description
+  when the Scene hint box is empty. The UI pre-fills the box on mode
+  switch / file drop; the server falls back at enhance time and reports the
+  hint used in `X-Scene-Hint`. `/health` gained a `vlm` key. Override with
+  `CSAI_VLM_URL` / `CSAI_VLM_MODEL`; no VLM → default prompt, as before.
 - `0ad2c77` switching to Generative presets **Free + intensity 100** (the
   ama-tornado winner); balanced/text settings are remembered and restored on
   leaving; the intensity hint text adapts per mode.
@@ -355,23 +393,25 @@ models/                     Downloaded model files (ignored by git)
 3. **DiffBIR worker** (:8299) is spawned automatically on the first generative
    request and idle-unloads after `CSAI_DIFFBIR_IDLE_UNLOAD` seconds (default
    180). Clone/venv/weights live in `~/.local/share/csai/diffbir` (override
-   with `CSAI_DIFFBIR`).
+   with `CSAI_DIFFBIR`); on a fresh machine `uv run python
+   scripts/setup_diffbir.py` provisions them in one run.
 
 VRAM peaks ~15.2 of 16.3 GiB with both resident. Measured end-to-end: ~49 s
 cold (model load included), ~21–42 s warm.
 
 ### Pending
 
-- **Validate generative mode on the ama-tornado frame** (blurry foliage). The
-  scene-hint + loosened-anchor knobs are implemented but not yet exercised by
-  the user. Fixture `tests/fixtures/online/footage-ama-tornado/` (gitignored):
-  `original.jpg` 651×548, `small.jpg` 160×135 (what was uploaded),
-  `csai-enhanced-4x.png` (an earlier 4× result). A hint that worked in testing:
-  *"trees and foliage, conifers, countryside road, stormy sky."* A prior
-  montage showed Free + hint + loosened anchor resolves conifer/treeline
-  texture while the layout stays anchored — but the **sign text is fabricated**
-  (plausible, not real). For reading plates, Text/faithful mode remains the
-  right tool.
+- **Validate generative mode on the ama-tornado frame** (blurry foliage).
+  The scene-hint + loosened-anchor knobs are implemented but not yet
+  exercised by the user; auto scene hints (above) remove the manual hint
+  step from this test. Fixture `tests/fixtures/online/footage-ama-tornado/`
+  (gitignored): `original.jpg` 651×548, `small.jpg` 160×135 (what was
+  uploaded), `csai-enhanced-4x.png` (an earlier 4× result). A hint that
+  worked in testing: *"trees and foliage, conifers, countryside road,
+  stormy sky."* A prior montage showed Free + hint + loosened anchor
+  resolves conifer/treeline texture while the layout stays anchored — but
+  the **sign text is fabricated** (plausible, not real). For reading
+  plates, Text/faithful mode remains the right tool.
 
 ### Gotchas
 
@@ -380,8 +420,10 @@ cold (model load included), ~21–42 s warm.
 - **Gitignored, keep out of the repo:** `tests/fixtures/online/`,
   `benchmarks/results/`, personal camera photos. Preserve the Apache LICENSE.
 - **The worker's default positive prompt is plate-oriented**; on nature or
-  landscape frames a Scene hint is required, or the CLIP prior has nothing to
-  paint and foliage stays a blur.
+  landscape frames a Scene hint is needed, or the CLIP prior has nothing to
+  paint and foliage stays a blur. Hints are auto-generated from the image
+  by the local VLM (`CSAI_VLM_URL`/`CSAI_VLM_MODEL`); the default prompt
+  only applies when no VLM is reachable and the hint box is empty.
 - **Traffic-camera fixtures must be camera frames, not photos of cameras.**
 - Generative mode fabricates text by design (the CSI gag) — results are
   plausible estimates, never evidence.

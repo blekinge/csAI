@@ -1,0 +1,309 @@
+"""Set up the external DiffBIR install that csAI's generative mode needs.
+
+Everything DiffBIR-specific lives outside the csAI repo (see the README
+postscript): the clone, its venv, two small patches for modern torch and
+~6.4 GiB of weights. This script does all of it in one idempotent run:
+
+    uv run python scripts/setup_diffbir.py
+
+The target directory resolves like src/csai/diffbir.py does: --diffbir-dir,
+else $CSAI_DIFFBIR, else ~/.local/share/csai/diffbir.
+
+Steps (each one skips when already done):
+
+  1. clone    XPixelGroup/DiffBIR, pinned to the commit the patches apply to
+  2. venv     uv when available (Python 3.12, as proven), else python -m venv
+  3. deps     the slim torch stack the worker imports — captioner=none means
+              no llava/transformers, and there is no gradio UI or training
+              tooling, so upstream's full requirements.txt is not needed
+  4. patches  torch.Tuple annotation -> tuple; weights_only=False on the
+              SD checkpoint load (both required by torch >= 2.6)
+  5. weights  DiffBIR_v2.1.pt, the Real-ESRGAN-degradation SwinIR cleaner
+              and the SD2.1 zsnr base — checksum-verified, re-run resumes
+  6. verify   import check under the venv python
+
+GPU: when nvidia-smi is present the CUDA 12.8 torch wheels are installed;
+without it the CPU wheels are (smaller, but generative passes then take
+hours instead of seconds — the worker still runs, just slowly).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from csai.diffbir import diffbir_dir
+
+REPO_URL = "https://github.com/XPixelGroup/DiffBIR.git"
+# The commit the two patches below were verified against (git rev-parse HEAD
+# of the known-good install). A newer DiffBIR may work, but the patches
+# check for exact context and will refuse to guess on drift.
+PINNED_COMMIT = "5c2d6c177c3f2965e6d33a32931248d242ef7b3d"
+
+PYTHON_VERSION = "3.12"
+TORCH = "2.11.0+cu128"
+TORCHVISION = "0.26.0+cu128"
+TORCH_CPU = "2.11.0+cpu"
+TORCHVISION_CPU = "0.26.0+cpu"
+CUDA_INDEX = "https://download.pytorch.org/whl/cu128"
+CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+
+# Everything the worker's `from diffbir.inference import BIDInferenceLoop`
+# path needs, mirroring the known-good venv (transitives resolve themselves).
+DEPENDENCIES = [
+    "numpy",
+    "opencv-python",
+    "scipy",
+    "omegaconf",
+    "accelerate",
+    "einops",
+    "timm",
+    "torchsde",
+    "facexlib",
+    "pyyaml",
+    "tqdm",
+    "pillow",
+    "ftfy",
+    "regex",
+    # diffbir/inference/__init__.py imports every loop eagerly; loop.py and
+    # unaligned_bfr_loop.py need pandas even though the BID path never uses it.
+    "pandas",
+]
+IMPORT_CHECK = (
+    "import torch, torchvision, cv2, scipy, omegaconf, accelerate, einops, "
+    "timm, torchsde, facexlib, yaml, tqdm, PIL, ftfy, regex, pandas"
+)
+
+# (url, sha256, size in bytes) — URLs from the repo's own
+# diffbir/inference/pretrained_models.py; checksums measured on the
+# known-good install.
+WEIGHTS = {
+    "DiffBIR_v2.1.pt": (
+        "https://huggingface.co/lxq007/DiffBIR-v2/resolve/main/DiffBIR_v2.1.pt",
+        "49477de737be9028ac2d9352cf45633324a0090afde57a7aa358321dd6a1de53",
+        1_452_744_042,
+    ),
+    "realesrgan_s4_swinir_100k.pth": (
+        "https://huggingface.co/lxq007/DiffBIR-v2/resolve/main/realesrgan_s4_swinir_100k.pth",
+        "577b8f84815d324e5ee17ef3c85d8bc9b7ebd05b20a6d61a5452b66e7e24dcaf",
+        90_208_287,
+    ),
+    "sd2.1-base-zsnr-laionaes5.ckpt": (
+        "https://huggingface.co/lxq007/DiffBIR-v2/resolve/main/sd2.1-base-zsnr-laionaes5.ckpt",
+        "30bdda1968c2dae28ff23b2b44b0f2a87058d76eea5fc4eadfa3448e40e85cf9",
+        5_160_249_169,
+    ),
+}
+
+# (file, old text, new text) — applied verbatim; a file that contains
+# neither variant means the clone drifted and the patches would be guesses.
+PATCHES = [
+    (
+        "diffbir/sampler/edm_sampler.py",
+        "x_size: torch.Tuple[int],",
+        "x_size: tuple[int, ...],",
+    ),
+    (
+        "diffbir/utils/common.py",
+        'sd = torch.load(sd_path, map_location="cpu")',
+        'sd = torch.load(sd_path, map_location="cpu", weights_only=False)',
+    ),
+]
+
+CHUNK = 4 * 1024 * 1024
+PROGRESS_EVERY = 200 * 1024 * 1024
+
+
+def run(cmd: list[str], cwd: Path | None = None) -> None:
+    """Run a setup command with its output visible; exit politely on failure."""
+    printable = " ".join(str(c) for c in cmd)
+    try:
+        subprocess.run(cmd, cwd=cwd, check=True)
+    except FileNotFoundError:
+        sys.exit(f"setup failed: command not found: {printable}")
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"setup failed: {printable}\n(exit {exc.returncode})")
+
+
+def venv_python(repo: Path) -> Path:
+    return repo / ".venv" / "bin" / "python"
+
+
+def has_gpu() -> bool:
+    return shutil.which("nvidia-smi") is not None
+
+
+def step_clone(repo: Path) -> None:
+    if (repo / "diffbir").is_dir():
+        if (repo / ".git").exists():
+            head = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
+            ).stdout.strip()
+            if head == PINNED_COMMIT:
+                print(f"[clone] already at {PINNED_COMMIT[:7]}")
+                return
+            print(f"[clone] warning: checkout is at {head[:7]}, not the pinned "
+                  f"{PINNED_COMMIT[:7]}; the patches may not apply")
+        else:
+            print("[clone] a DiffBIR tree is already here but is not a git clone; leaving it alone")
+        return
+    if shutil.which("git") is None:
+        sys.exit("setup failed: git is required to clone DiffBIR")
+    print(f"[clone] {REPO_URL} -> {repo}")
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    run(["git", "clone", REPO_URL, str(repo)])
+    run(["git", "checkout", "--detach", PINNED_COMMIT], cwd=repo)
+
+
+def step_venv(repo: Path) -> None:
+    if venv_python(repo).exists():
+        print("[venv] already present")
+        return
+    print(f"[venv] creating .venv (Python {PYTHON_VERSION})")
+    if shutil.which("uv") is not None:
+        try:
+            run(["uv", "venv", "--python", PYTHON_VERSION, ".venv"], cwd=repo)
+            return
+        except SystemExit:
+            print("[venv] uv venv failed; falling back to python -m venv")
+    run([sys.executable, "-m", "venv", ".venv"], cwd=repo)
+
+
+def step_deps(repo: Path) -> None:
+    python = venv_python(repo)
+    probe = subprocess.run([str(python), "-c", IMPORT_CHECK], cwd=repo, capture_output=True)
+    if probe.returncode == 0:
+        print("[deps] the torch stack already imports cleanly; skipping install")
+        return
+    gpu = has_gpu()
+    torch_version = TORCH if gpu else TORCH_CPU
+    torchvision_version = TORCHVISION if gpu else TORCHVISION_CPU
+    index = CUDA_INDEX if gpu else CPU_INDEX
+    if not gpu:
+        print("[deps] warning: no nvidia-smi; installing CPU torch wheels "
+              "(generative passes will be very slow without a GPU)")
+    print(f"[deps] installing torch {torch_version} from {index}")
+    installer = ["uv", "pip", "install", "--python", str(python)] if shutil.which("uv") else [str(python), "-m", "pip", "install"]
+    run([*installer, f"torch=={torch_version}", f"torchvision=={torchvision_version}",
+         "--extra-index-url", index], cwd=repo)
+    print(f"[deps] installing {len(DEPENDENCIES)} support packages")
+    run([*installer, *DEPENDENCIES], cwd=repo)
+
+
+def step_patches(repo: Path) -> None:
+    for relpath, old, new in PATCHES:
+        path = repo / relpath
+        if not path.exists():
+            sys.exit(f"patch failed: {relpath} does not exist — the clone drifted from {PINNED_COMMIT[:7]}")
+        text = path.read_text()
+        if new in text:
+            print(f"[patch] {relpath}: already applied")
+            continue
+        if old not in text:
+            sys.exit(f"patch failed: {relpath} contains neither the patched nor the original "
+                     f"text — the clone drifted from {PINNED_COMMIT[:7]}")
+        path.write_text(text.replace(old, new, 1))
+        print(f"[patch] {relpath}: applied")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download(url: str, destination: Path, total_bytes: int) -> None:
+    temporary = destination.with_suffix(destination.suffix + ".download")
+    downloaded = 0
+    last_report = 0.0
+    started = time.monotonic()
+    with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as out:
+        while chunk := response.read(CHUNK):
+            out.write(chunk)
+            downloaded += len(chunk)
+            now = time.monotonic()
+            if now - last_report >= 2.0:
+                last_report = now
+                percent = downloaded / total_bytes * 100 if total_bytes else 0.0
+                rate = downloaded / (now - started) / 1024 / 1024
+                print(f"\r    {downloaded / 1024 / 1024:7.1f} / {total_bytes / 1024 / 1024:7.1f} MB "
+                      f"({percent:4.1f}%, {rate:5.1f} MB/s)", end="", flush=True)
+    print()
+    temporary.replace(destination)
+
+
+def step_weights(repo: Path, skip: bool) -> None:
+    if skip:
+        print("[weights] skipped — generative mode will fail until they are present")
+        return
+    weights_dir = repo / "weights"
+    weights_dir.mkdir(parents=True, exist_ok=True)
+    total = sum(size for _, _, size in WEIGHTS.values())
+    free = shutil.disk_usage(weights_dir).free
+    if free < total * 1.05:
+        sys.exit(f"setup failed: {free / 1024**3:.1f} GiB free at {weights_dir}, "
+                 f"but the weights need ~{total / 1024**3:.1f} GiB")
+    for name, (url, sha256, size) in WEIGHTS.items():
+        destination = weights_dir / name
+        if destination.exists():
+            if _sha256(destination) == sha256:
+                print(f"[weights] {name}: present and verified")
+                continue
+            print(f"[weights] {name}: checksum mismatch — downloading again")
+        else:
+            print(f"[weights] downloading {name} ({size / 1024 / 1024:.0f} MB)")
+        _download(url, destination, size)
+        digest = _sha256(destination)
+        if digest != sha256:
+            destination.unlink(missing_ok=True)
+            sys.exit(f"setup failed: {name} checksum mismatch after download "
+                     f"(expected {sha256}, got {digest})")
+        print(f"[weights] {name}: downloaded and verified")
+
+
+def step_verify(repo: Path) -> None:
+    python = venv_python(repo)
+    probe = subprocess.run(
+        [str(python), "-c",
+         "import torch; from diffbir.inference import BIDInferenceLoop; "
+         "print(f'torch {torch.__version__}, cuda available: {torch.cuda.is_available()}')"],
+        cwd=repo, capture_output=True, text=True,
+    )
+    if probe.returncode != 0:
+        sys.exit(f"verify failed: {probe.stderr.strip()[-2000:]}")
+    print(f"[verify] {probe.stdout.strip()}")
+    missing = [name for name in WEIGHTS if not (repo / "weights" / name).exists()]
+    if missing:
+        print(f"[verify] warning: weights missing: {', '.join(missing)}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--diffbir-dir", type=str, default="",
+                        help="target directory (default: $CSAI_DIFFBIR or ~/.local/share/csai/diffbir)")
+    parser.add_argument("--no-weights", action="store_true",
+                        help="skip the ~6.4 GiB weight download (clone/venv/patches only)")
+    args = parser.parse_args()
+
+    repo = Path(args.diffbir_dir).expanduser() if args.diffbir_dir else diffbir_dir()
+    print(f"setting up DiffBIR at {repo}")
+    step_clone(repo)
+    step_venv(repo)
+    step_deps(repo)
+    step_patches(repo)
+    step_weights(repo, skip=args.no_weights)
+    step_verify(repo)
+    print(f"\nDiffBIR is ready at {repo}. The csAI server spawns the worker on the "
+          "first generative request; see the README postscript.")
+
+
+if __name__ == "__main__":
+    main()

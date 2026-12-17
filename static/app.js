@@ -87,6 +87,7 @@ function selectFile(file) {
   enhanceButton.disabled = false;
   resetButton.disabled = false;
   setStatus(`${file.name} ready. Choose a scale and enhance it.`);
+  maybePrefillHint();
 }
 
 async function enhanceImage() {
@@ -154,6 +155,13 @@ async function enhanceImage() {
       readout.hidden = true;
     }
 
+    // Surface the hint that was actually used, so an auto-generated one
+    // (server fallback when the box was empty) is visible after the fact.
+    const usedHint = response.headers.get("X-Scene-Hint");
+    if (usedHint && modeInput.value === "generative" && !hintInput.value.trim()) {
+      hintInput.value = decodeURIComponent(usedHint);
+    }
+
     downloadLink.href = enhancedUrl;
     downloadLink.download = `csai-enhanced-${scaleInput.value}x.png`;
     downloadLink.hidden = false;
@@ -179,6 +187,39 @@ function syncModeControls() {
   styleControl.hidden = !generative;
   readoutControl.hidden = !generative;
   hintControl.hidden = !generative;
+}
+
+// The worker's default prompt is plate-oriented; on a landscape frame the
+// CLIP prior has nothing to paint. When the Scene hint box is empty, ask
+// the local vision model what is actually in the frame so the hint is
+// filled in before the slow generative pass — still editable, still clear.
+let hintPrefillInFlight = false;
+
+async function maybePrefillHint() {
+  if (modeInput.value !== "generative" || !selectedFile) return;
+  if (hintInput.value.trim() || hintPrefillInFlight) return;
+  hintPrefillInFlight = true;
+  const previousStatus = status.textContent;
+  setStatus("Asking the local vision model for a scene hint…");
+  try {
+    const body = new FormData();
+    body.append("file", selectedFile);
+    const response = await fetch("/api/scene-hint", { method: "POST", body });
+    if (!response.ok) throw new Error(`scene hint failed (${response.status})`);
+    const { hint } = await response.json();
+    if (hint && !hintInput.value.trim()) {
+      hintInput.value = hint;
+      setStatus(`Scene hint: “${hint}” — edit it, or just enhance.`);
+      return;
+    }
+    setStatus(previousStatus);
+  } catch {
+    // No hint is fine: an empty box lets the server fall back to its own
+    // generation (or the worker's default prompt).
+    setStatus(previousStatus);
+  } finally {
+    hintPrefillInFlight = false;
+  }
 }
 
 function setIntensity(value) {
@@ -210,6 +251,7 @@ modeInput.addEventListener("change", () => {
     intensityHint.textContent = defaultIntensityHint;
   }
   syncModeControls();
+  maybePrefillHint();
 });
 syncModeControls();
 

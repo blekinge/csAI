@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
+from . import scene_hint
 from .diffbir import DiffBirClient, DiffBirUnavailable
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -209,6 +210,7 @@ def health() -> dict[str, str]:
         "status": "ok",
         "model": "ready" if MODEL_PATH.exists() else "missing",
         "diffbir": DIFFBIR.state(),
+        "vlm": scene_hint.state(),
     }
 
 
@@ -257,12 +259,23 @@ def _enhance_pipeline(
     style: str,
     hint: str,
     readout: bool,
-) -> tuple[bytes, int, tuple[int, int], list[str]]:
+) -> tuple[bytes, int, tuple[int, int], list[str], str]:
     """The blocking enhancement pipeline: ONNX inference, the DiffBIR pass
     (when generative), OCR readout and PNG encoding. Runs in a worker thread
-    so the event loop stays responsive while a refinement is in flight."""
+    so the event loop stays responsive while a refinement is in flight.
+
+    Returns the PNG bytes, elapsed ms, output size, OCR lines and — for
+    generative mode — the scene hint actually used (auto-generated from the
+    image when the request arrived without one).
+    """
     session = get_session()
     started = time.perf_counter()
+
+    if mode == "generative" and not hint.strip():
+        # An empty hint box means the CLIP prior would get the worker's
+        # plate-oriented default; ask the local VLM what is really in the
+        # frame instead. No VLM (or no description) -> keep the default.
+        hint = scene_hint.generate(image) or ""
 
     model_input = sharpen_input(image, intensity) if mode in ("text", "generative") else image
     try:
@@ -301,23 +314,12 @@ def _enhance_pipeline(
     output = io.BytesIO()
     enhanced.save(output, format="PNG", optimize=True)
     elapsed_ms = round((time.perf_counter() - started) * 1000)
-    return output.getvalue(), elapsed_ms, (enhanced.width, enhanced.height), text_readout
+    used_hint = hint if mode == "generative" else ""
+    return output.getvalue(), elapsed_ms, (enhanced.width, enhanced.height), text_readout, used_hint
 
 
-@app.post("/api/enhance")
-async def enhance(
-    file: Annotated[UploadFile, File()],
-    scale: Annotated[int, Query(ge=2, le=4)] = 4,
-    mode: Annotated[str, Query(pattern="^(balanced|text|generative)$")] = "balanced",
-    intensity: Annotated[int, Query(ge=0, le=100)] = 75,
-    style: Annotated[str, Query(pattern="^(faithful|csi)$")] = "faithful",
-    hint: Annotated[str, Query(max_length=200)] = "",
-    readout: Annotated[bool, Query()] = False,
-) -> Response:
-    if scale not in (2, 3, 4):
-        raise HTTPException(status_code=400, detail="Scale must be 2, 3, or 4.")
-
-    content = await file.read()
+def _decode_upload(content: bytes) -> tuple[Image.Image, tuple[int, int]]:
+    """Validate an uploaded image payload and return (image, (width, height))."""
     if not content:
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
     if len(content) > MAX_UPLOAD_BYTES:
@@ -334,8 +336,40 @@ async def enhance(
         raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not read the image: {exc}") from exc
+    return image, (width, height)
 
-    png, elapsed_ms, (out_width, out_height), ocr_lines = await run_in_threadpool(
+
+@app.post("/api/scene-hint")
+async def scene_hint_endpoint(file: Annotated[UploadFile, File()]) -> dict[str, str | None]:
+    """Generate a scene hint for the uploaded image via the local VLM.
+
+    Returns {"hint": null} when no vision server is reachable; the caller
+    (the UI) then leaves the Scene hint box empty and the enhancement falls
+    back to the worker's default prompt.
+    """
+    content = await file.read()
+    image, _ = _decode_upload(content)
+    hint = await run_in_threadpool(scene_hint.generate, image)
+    return {"hint": hint}
+
+
+@app.post("/api/enhance")
+async def enhance(
+    file: Annotated[UploadFile, File()],
+    scale: Annotated[int, Query(ge=2, le=4)] = 4,
+    mode: Annotated[str, Query(pattern="^(balanced|text|generative)$")] = "balanced",
+    intensity: Annotated[int, Query(ge=0, le=100)] = 75,
+    style: Annotated[str, Query(pattern="^(faithful|csi)$")] = "faithful",
+    hint: Annotated[str, Query(max_length=200)] = "",
+    readout: Annotated[bool, Query()] = False,
+) -> Response:
+    if scale not in (2, 3, 4):
+        raise HTTPException(status_code=400, detail="Scale must be 2, 3, or 4.")
+
+    content = await file.read()
+    image, (width, height) = _decode_upload(content)
+
+    png, elapsed_ms, (out_width, out_height), ocr_lines, used_hint = await run_in_threadpool(
         _enhance_pipeline,
         image,
         scale=scale,
@@ -357,6 +391,8 @@ async def enhance(
     }
     if ocr_lines:
         headers["X-OCR-Text"] = urllib.parse.quote(" | ".join(ocr_lines))
+    if used_hint:
+        headers["X-Scene-Hint"] = urllib.parse.quote(used_hint)
     return Response(content=png, media_type="image/png", headers=headers)
 
 

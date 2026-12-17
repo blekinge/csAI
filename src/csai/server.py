@@ -70,13 +70,29 @@ def postprocess(tensor: np.ndarray) -> Image.Image:
     return Image.fromarray(rgb)
 
 
+def dark_source_factor(image: Image.Image) -> float:
+    """How much enhancement punch a source image can safely absorb.
+
+    Dark, low-luminance sources (night/IR traffic footage) have little
+    headroom: running the full contrast/sharpen chain at them crushes the
+    scene into a high-contrast cutout and feeds the GAN noise it invents
+    detail on top of. Well-lit sources score 1.0 and behave exactly as
+    before; the factor ramps down for dimmer ones.
+    """
+    gray = np.asarray(image.convert("L"), dtype=np.float32)
+    mean = float(gray.mean())
+    # Mean luminance of 95+ counts as well-lit; 70 or below gets the floor.
+    return float(np.clip((mean - 70.0) / 25.0, 0.45, 1.0))
+
+
 def sharpen_input(image: Image.Image, intensity: int = 50) -> Image.Image:
     """Give the model crisper edges to work with before upscaling.
 
     The percent scales with intensity; the default of 50 matches the
-    original gentle 120% pre-sharpen.
+    original gentle 120% pre-sharpen. Dark sources get a scaled-down
+    percent so pre-sharpening does not amplify their noise first.
     """
-    percent = int(80 + 0.8 * intensity)
+    percent = int((80 + 0.8 * intensity) * dark_source_factor(image))
     return image.filter(ImageFilter.UnsharpMask(radius=1, percent=percent, threshold=2))
 
 
@@ -118,20 +134,23 @@ def enhance_text(image: Image.Image, intensity: int = 50) -> Image.Image:
     detail: sharpening plus local-contrast enhancement makes edges read as
     crisp glyphs. The result can look very legible while still being a guess.
     Every coefficient scales with intensity (0-100); the default of 50
-    matches the original gentle settings.
+    matches the original gentle settings. Dark sources additionally scale
+    the whole chain down (see :func:`dark_source_factor`) so dim footage is
+    not crushed into a cutout at the same intensity.
     """
     t = intensity / 100.0
+    f = dark_source_factor(image)
 
     # Local contrast: push pixels away from a blurred version of themselves.
     original = np.asarray(image, dtype=np.float32)
     blurred = np.asarray(image.filter(ImageFilter.GaussianBlur(radius=4)), dtype=np.float32)
-    contrast = np.clip(original + (0.4 + 0.8 * t) * (original - blurred), 0, 255).astype(np.uint8)
+    contrast = np.clip(original + (0.4 + 0.8 * t) * f * (original - blurred), 0, 255).astype(np.uint8)
     enhanced = Image.fromarray(contrast)
 
     # Two sharpening passes with a global contrast lift.
-    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=int(80 + 1.6 * intensity), threshold=1))
-    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=1, percent=int(60 + 1.2 * intensity), threshold=1))
-    return ImageEnhance.Contrast(enhanced).enhance(1.0 + 0.16 * t)
+    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=int((80 + 1.6 * intensity) * f), threshold=1))
+    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=1, percent=int((60 + 1.2 * intensity) * f), threshold=1))
+    return ImageEnhance.Contrast(enhanced).enhance(1.0 + 0.16 * t * f)
 
 
 def enhance_balanced(image: Image.Image, intensity: int = 50) -> Image.Image:

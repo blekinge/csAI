@@ -87,6 +87,14 @@ much as legibility — great for the CSI effect, worse for accuracy. The API
 exposes it as `intensity` on `/api/enhance` (0–100) and echoes it back in the
 `X-Intensity` response header.
 
+Dark, low-luminance sources (night/IR traffic footage) get a scaled-down
+post-processing chain: the contrast/sharpen coefficients are multiplied by a
+factor derived from the input's mean luminance (1.0 for well-lit images,
+ramping down to 0.45 for very dim ones). Without this guard, running the full
+chain at a dark frame crushes it into a high-contrast cutout and feeds the GAN
+noise to invent detail on — the car survives but its wheels and windows do
+not.
+
 ### GPU acceleration
 
 Install the optional extra and the server will prefer `CUDAExecutionProvider`

@@ -206,6 +206,41 @@ What this repository delivers instead is aggressive, honest CSI-style
 enhancement: it amplifies invention as much as legibility — great for
 curiosity, wrong for evidence.
 
+## Postscript: trying DiffBIR next to basalt
+
+The post-mortem ruled generative super-resolution out on VRAM grounds. That
+premise changed: the local model server (basalt) can be capped with a sibling
+config (`basalt-config-capped.json`, kept outside this repo, `expert-cache:
+1600` ≈ 6.5 GiB), leaving room for DiffBIR (XPixelGroup, Apache-2.0) —
+SD2.1-based, with officially tiled sampling for 8 GiB cards — to share the
+GPU instead of being switched to and from.
+
+Everything DiffBIR-specific lives outside the repo: the clone, its venv and
+~6.3 GB of weights under `~/.local/share/csai/diffbir` (override with
+`CSAI_DIFFBIR`). Two small patches are applied to the clone for a modern
+torch: `weights_only=False` on checkpoint loads, and one `torch.Tuple`
+annotation replaced by `tuple`.
+
+The experiment harness is three scripts:
+
+```sh
+uv run python scripts/diffbir_fixtures.py        # synthetic plates, drawn not photos
+uv run --extra gpu python scripts/diffbir_stage1.py   # Real-ESRGAN 4x pre-upscale
+python3 scripts/diffbir_run.py --input .../plate/pre4x.png --task denoise
+```
+
+Measured on the 16 GB RTX 5060 Ti with basalt capped: DiffBIR peaks ~8.3 GiB
+on top of basalt's ~7 GiB (15.3 of 16.3 GiB), ~45 s per plate crop including
+model load.
+
+The faithful/CSI switch fell out of the flags:
+
+- `--start_point_type cond` with low cfg: the cleaner's image seeds sampling;
+  characters survive intact and edges get crisper — a faithful refiner.
+- `--start_point_type noise` with higher cfg: the diffusion prior takes over
+  unconditioned areas; around a plate crop it invents document pages. The
+  gag, made real: same input, fabricated content.
+
 ## Project layout
 
 ```text
@@ -215,5 +250,8 @@ scripts/download_model.py   Model downloader with checksum verification
 scripts/make_fixtures.py    Benchmark fixture generator (camera + Wikimedia text images)
 scripts/find_text_images.py Local parallel OCR scanner for finding text-heavy photos
 scripts/benchmark.py        Regeneration-quality benchmark
+scripts/diffbir_fixtures.py Synthetic plate fixtures for the DiffBIR experiment
+scripts/diffbir_stage1.py   Real-ESRGAN pre-upscale feeding the DiffBIR pass
+scripts/diffbir_run.py      Harness for the external DiffBIR repo (VRAM peak too)
 models/                     Downloaded model files (ignored by git)
 ```

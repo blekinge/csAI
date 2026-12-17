@@ -112,9 +112,15 @@ them elsewhere (for example bundled with another CUDA 13 application), put
 those directories on the library path before starting the server:
 
 ```bash
-export LD_LIBRARY_PATH="/path/to/cuda13/libs:$HOME/.local/share/csai/cuda-libs"
+export LD_LIBRARY_PATH="$HOME/.local/share/strata/components/engine/0.1.83-linux-x86_64-cuda-cuda13:$HOME/.local/share/csai/cuda-libs"
 uv run --extra gpu csai
 ```
+
+The first directory is the CUDA 13 runtime bundled with the local model
+server's engine (`libcudart`, `libcublas`, `libcublasLt`; the version in the
+name tracks the engine, so glob `*-cuda-cuda13` if it moves). The second is
+a local stash holding cuDNN 9 and `libcurand`. Verified working: with both
+on the path, ONNX Runtime reports `CUDAExecutionProvider` as active.
 
 The extra can be combined with the OCR extra; the GPU runtime survives the
 CPU `onnxruntime` that RapidOCR pulls in.

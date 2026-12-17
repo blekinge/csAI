@@ -43,7 +43,7 @@ The model is stored in `models/realesr-general-x4v3.onnx` and is not committed t
 uv run csai
 ```
 
-Then open <http://127.0.0.1:8000>.
+Then open <http://127.0.0.1:8300>.
 
 To use a different port:
 

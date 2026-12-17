@@ -336,7 +336,8 @@ async def enhance(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the csAI local web server.")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
+    # Not 8000: OpenCode probes that port for a local vLLM and logs the 404s.
+    parser.add_argument("--port", type=int, default=8300)
     parser.add_argument("--reload", action="store_true")
     args = parser.parse_args()
 

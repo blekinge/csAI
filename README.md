@@ -169,6 +169,43 @@ uv sync --extra ocr
 uv run python scripts/find_text_images.py --workers 8   # writes benchmarks/text_scan.jsonl
 ```
 
+## Post-mortem: why this never became the CSI gag
+
+The original goal was to replicate the TV CSI trick — a blurry traffic-camera
+frame "enhanced" until a license plate is suddenly readable — and the honest
+verdict is that this codebase cannot deliver it. The gap is architectural, not
+something further tuning would fix:
+
+- **Real-ESRGAN restores; it does not fabricate.** It enlarges and sharpens
+  what is actually in the pixels, and can only invent texture in the most
+  generic sense. The GAN self-feedback loop adds punch and fabricated detail,
+  but it fabricates *texture*, not *content* — so results read as
+  over-sharpened AI mush rather than a confident guess.
+- **The CSI trick is the opposite.** The deblurring sells the illusion; the
+  actual reveal — the readable plate — is pure fiction. Replicating the gag
+  faithfully requires a model that *guesses content*: it reads a blurry crop,
+  decides what it says, and presents that decision as fact. That is a
+  generation problem, not a restoration problem, and no amount of post-chain
+  tuning on Real-ESRGAN gets there.
+- **Generative super-resolution was ruled out early.** Diffusion-based
+  restorers need GPU headroom that a machine already running a local LLM
+  inference server does not have, so a generative pass at enhancement time was
+  never on the table.
+
+### If the gag is ever revisited
+
+The honest implementations are a new direction, not a fix to this pipeline:
+
+1. **VLM guessing:** a vision-language model reads the blurry plate and renders
+   its best guess as a clean plate card. A local VLM already sees images, so
+   nothing leaves the machine.
+2. **Off-peak generation:** run a generative restoration pass when the GPU is
+   free, accepting the latency.
+
+What this repository delivers instead is aggressive, honest CSI-style
+enhancement: it amplifies invention as much as legibility — great for
+curiosity, wrong for evidence.
+
 ## Project layout
 
 ```text
